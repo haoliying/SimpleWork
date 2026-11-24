@@ -66,12 +66,26 @@ body.collapsed aside{display:none}
   cursor:pointer;position:relative}
 .conv:hover{border-color:#c7d6f7;background:#fbfcff}
 .conv.active{border-color:var(--accent);background:var(--accent-soft)}
-.conv .t{font-size:12.8px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:20px}
+.conv .t{font-size:12.8px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:48px}
+.conv .t input{width:100%;font-size:12.8px;font-weight:600;padding:2px 4px;border:1px solid var(--accent);border-radius:5px;background:#fff;color:var(--text)}
 .conv .m{font-size:11px;color:var(--muted);margin-top:1px}
 .conv .del{position:absolute;right:5px;top:4px;color:var(--muted);font-size:14px;line-height:1;
   padding:2px 5px;border-radius:6px;opacity:0;transition:opacity .12s}
 .conv:hover .del{opacity:1}
 .conv .del:hover{background:#fee2e2;color:var(--err)}
+.conv .ren{position:absolute;right:24px;top:4px;color:var(--muted);font-size:13px;line-height:1;
+  padding:2px 5px;border-radius:6px;opacity:0;transition:opacity .12s}
+.conv:hover .ren{opacity:1}
+.conv .ren:hover{background:var(--accent-soft);color:var(--accent)}
+.conv .cpbtn{position:absolute;right:43px;top:4px;color:var(--muted);font-size:13px;line-height:1;
+  padding:2px 5px;border-radius:6px;opacity:0;transition:opacity .12s}
+.conv:hover .cpbtn{opacity:1}
+.conv .cpbtn:hover{background:var(--code-bg);color:var(--text)}
+.conv-title{font-size:12px;color:var(--text);background:var(--accent-soft);border:1px solid transparent;
+  padding:3px 9px;border-radius:20px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  cursor:pointer;flex:none}
+.conv-title:hover{border-color:var(--accent)}
+.conv-title input{width:100%;font-size:12px;padding:2px 4px;border:1px solid var(--accent);border-radius:5px;background:#fff;color:var(--text)}
 
 /* ---------- 对话区 ---------- */
 .chat{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
@@ -253,6 +267,7 @@ mark.hit.cur{background:#ffd23f;box-shadow:0 0 0 2px rgba(255,180,0,.35)}
     <div class="brand">Simple<span>Work</span></div>
     <div class="badge" id="cwd" title="工作区">-</div>
     <div class="badge desk" id="deskBadge" style="display:none">桌面版</div>
+    <div class="conv-title" id="convTitle" style="display:none" title="点击重命名当前对话"></div>
     <div class="spacer"></div>
     <button class="ghost" id="openCfgBtn" style="display:none">配置目录</button>
     <button class="ghost" id="searchBtn" title="在当前对话内搜索（Ctrl+F）">🔍</button>
@@ -610,9 +625,51 @@ async function loadConversations(){
   renderConvList();
 }
 
+function syncTitleBadge(){
+  const el = $('convTitle');
+  const c = convs.find(x=>x.id===currentConvId);
+  if(!c){ el.style.display='none'; el.textContent=''; return; }
+  el.style.display='';
+  el.textContent = c.title || '新对话';
+  el.title = '点击重命名当前对话';
+}
+
+/** 就地重命名：回车保存，Esc 取消，失焦保存 */
+function startRename(id, titleEl, isBadge){
+  const c = convs.find(x=>x.id===id);
+  if(!c) return;
+  const old = c.title || '新对话';
+  const input = document.createElement('input');
+  input.type = 'text'; input.value = old; input.maxLength = 120;
+  input.onclick = e=>e.stopPropagation();
+  titleEl.textContent = '';
+  titleEl.appendChild(input);
+  input.focus(); input.select();
+  let done = false;
+  const finish = async(save)=>{
+    if(done) return; done = true;
+    const v = input.value.trim();
+    if(!save || !v || v===old){ if(isBadge) syncTitleBadge(); else renderConvList(); return; }
+    const res = await fetch('/api/conversations/'+encodeURIComponent(id),{
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({title:v})});
+    const j = await res.json().catch(()=>({}));
+    if(!j.ok){ alert(j.error||'改名失败'); renderConvList(); return; }
+    c.title = j.title || v;
+    c.titleLocked = true;
+    await loadConversations();
+  };
+  input.onkeydown = e=>{
+    e.stopPropagation();
+    if(e.key==='Enter'){ e.preventDefault(); finish(true); }
+    else if(e.key==='Escape'){ e.preventDefault(); finish(false); }
+  };
+  input.onblur = ()=>finish(true);
+}
+
 function renderConvList(){
   const box = $('convList');
   box.innerHTML = '';
+  syncTitleBadge();
   if(!convs.length){
     box.innerHTML = '<div class="item" style="background:transparent;border-style:dashed"><div class="d">还没有历史对话，发一条消息就会自动保存。</div></div>';
     return;
@@ -620,9 +677,15 @@ function renderConvList(){
   convs.forEach(c=>{
     const el = document.createElement('div');
     el.className = 'conv' + (c.id===currentConvId?' active':'');
-    el.innerHTML = '<div class="t">'+esc(c.title||'新对话')+'</div>'+
-      '<div class="m">'+esc(fmtTime(c.updatedAt))+' · '+c.messageCount+' 条'+
-        (c.compressed?' · 🗜 已压缩':'')+(c.model?' · '+esc(c.model):'')+'</div>';
+    const t = document.createElement('div');
+    t.className='t'; t.textContent = c.title||'新对话'; t.title = '双击重命名';
+    t.ondblclick = e=>{ e.stopPropagation(); startRename(c.id, t); };
+    el.appendChild(t);
+    const m = document.createElement('div');
+    m.className='m';
+    m.textContent = fmtTime(c.updatedAt)+' · '+c.messageCount+' 条'+
+        (c.compressed?' · 🗜 已压缩':'')+(c.model?' · '+c.model:'');
+    el.appendChild(m);
     const del = document.createElement('div');
     del.className='del'; del.textContent='×'; del.title='删除该对话';
     del.onclick = async(e)=>{
@@ -633,8 +696,12 @@ function renderConvList(){
       await loadConversations();
     };
     el.appendChild(del);
+    const rn = document.createElement('div');
+    rn.className='ren'; rn.textContent='✎'; rn.title='重命名对话';
+    rn.onclick = e=>{ e.stopPropagation(); startRename(c.id, t); };
+    el.appendChild(rn);
     const cp = document.createElement('div');
-    cp.className='del'; cp.style.right='22px'; cp.textContent='⧉'; cp.title='复制整场对话';
+    cp.className='cpbtn'; cp.textContent='⧉'; cp.title='复制整场对话';
     cp.onclick = async(e)=>{
       e.stopPropagation();
       const full = await convFullText(c.id);
@@ -1500,6 +1567,7 @@ $('sendBtn').onclick = send;
 $('refBtn').onclick = openRefPicker;
 $('stopBtn').onclick = ()=>{ if(controller){ controller.abort(); controller=null; $('sendBtn').style.display=''; $('stopBtn').style.display='none'; } };
 $('input').addEventListener('keydown', e=>{ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); send(); } });
+$('convTitle').onclick = ()=>{ if(currentConvId) startRename(currentConvId, $('convTitle'), true); };
 $('newBtn').onclick = newConversation;
 $('railNew').onclick = newConversation;
 $('newChatBtn').onclick = newConversation;

@@ -253,8 +253,10 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
               return json(res, { ok: false, error: (e as Error).message }, 400);
             }
           }
-          convStore.rename(id, body.title ?? '');
-          return json(res, { ok: true });
+          const newTitle = (body.title ?? '').trim();
+          if (!newTitle) return json(res, { ok: false, error: '标题不能为空' }, 400);
+          if (!convStore.rename(id, newTitle)) return json(res, { ok: false, error: '会话不存在' }, 404);
+          return json(res, { ok: true, title: newTitle });
         }
       }
 
@@ -301,7 +303,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
         const contextBlock = refsToContext(refs);
         const prompt = contextBlock ? `${message}\n\n${contextBlock}` : message;
 
-        if (conv.messages.length === 0) conv.title = autoTitle(message);
+        if (conv.messages.length === 0 && !conv.titleLocked) conv.title = autoTitle(message);
         conv.messages.push({ role: 'user', text: message, ts: Date.now(), refs: refs.length ? refs : undefined });
         convStore.save(conv); // 先落盘：即使中途崩溃也不丢用户输入
 

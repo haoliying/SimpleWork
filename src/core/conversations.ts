@@ -45,6 +45,8 @@ export interface ConvMessage {
 export interface Conversation {
   id: string;
   title: string;
+  /** 用户手动改过名：之后不再用首条消息自动生成标题覆盖 */
+  titleLocked?: boolean;
   createdAt: number;
   updatedAt: number;
   provider?: string;
@@ -172,7 +174,10 @@ export class ConversationStore {
   rename(id: string, title: string): boolean {
     const c = this.get(id);
     if (!c) return false;
-    c.title = title.trim() || '新对话';
+    const t = title.trim();
+    if (!t) return false;
+    c.title = t;
+    c.titleLocked = true;
     this.save(c);
     return true;
   }
