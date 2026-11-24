@@ -1077,19 +1077,114 @@ function renderModels(){
   pane.appendChild(tip);
 }
 
+function openMcpForm(existing){
+  const isEdit = !!existing;
+  let collect = ()=>({});
+  showModal(isEdit?'编辑 MCP 服务器':'添加自定义 MCP 服务器', (ctl)=>{
+    const b=ctl.body;
+    const nameI=document.createElement('input'); nameI.placeholder='例如：我的数据库 MCP';
+    if(isEdit) nameI.value=existing.name||'';
+    frow(b,'显示名称',nameI);
+    const idI=document.createElement('input'); idI.placeholder='英文小写，如 my-db';
+    if(isEdit){ idI.value=existing.id; idI.disabled=true; }
+    frow(b,'唯一标识（英文小写）',idI, isEdit?'保存后不可修改':'用于配置与命令行，如 <code>sw mcp enable my-db</code>');
+
+    const f=document.createElement('div'); f.className='f2';
+    const w1=document.createElement('div'); w1.innerHTML='<label>传输方式</label>';
+    const transS=document.createElement('select');
+    [['stdio','stdio（本地命令，推荐）'],['http','http（远程服务）'],['sse','sse（远程服务）']].forEach(([v,t])=>{
+      const o=document.createElement('option'); o.value=v; o.textContent=t;
+      if(isEdit && (existing.transport||'stdio')===v) o.selected=true; transS.appendChild(o);
+    });
+    w1.appendChild(transS);
+    const w2=document.createElement('div'); w2.innerHTML='<label>分类</label>';
+    const catI=document.createElement('input'); catI.placeholder='自定义';
+    if(isEdit) catI.value=existing.category||'';
+    w2.appendChild(catI); f.append(w1,w2); b.appendChild(f);
+
+    const syncFields=()=>{
+      const t=transS.value;
+      cmdWrap.style.display=t==='stdio'?'':'none';
+      urlWrap.style.display=t==='stdio'?'none':'';
+    };
+    const cmdWrap=document.createElement('div');
+    const cmdI=document.createElement('input'); cmdI.placeholder='例如：npx 或 python 或 C:\\path\\to\\server.exe';
+    if(isEdit) cmdI.value=existing.command||'';
+    frow(cmdWrap,'启动命令（stdio）',cmdI,'Windows 下 <code>npx</code>/<code>uvx</code> 会自动用 <code>cmd /c</code> 包装。');
+    b.appendChild(cmdWrap);
+    const argsI=document.createElement('input'); argsI.placeholder='例如：-y @modelcontextprotocol/server-filesystem {{WORKSPACE}}';
+    if(isEdit) argsI.value=(existing.args||[]).join(' ');
+    frow(b,'命令参数（空格分隔）',argsI,'可用占位符 <code>{{WORKSPACE}}</code> 表示当前工作区。');
+    const urlWrap=document.createElement('div'); urlWrap.style.display='none';
+    const urlI=document.createElement('input'); urlI.placeholder='http://127.0.0.1:3000/mcp';
+    if(isEdit) urlI.value=existing.url||'';
+    frow(urlWrap,'服务 URL（http/sse）',urlI);
+    b.appendChild(urlWrap);
+    transS.onchange=syncFields; syncFields();
+
+    const envI=document.createElement('input'); envI.placeholder='KEY1=value1, KEY2=value2';
+    if(isEdit) envI.value=Object.entries(existing.env||{}).map(([k,v])=>k+'='+v).join(', ');
+    frow(b,'环境变量（可选）',envI,'逗号分隔；也可用 <code>{{WORKSPACE}}</code> 等占位符。');
+    const f2=document.createElement('div'); f2.className='f2';
+    const k1=document.createElement('div'); k1.innerHTML='<label>Key 环境变量名（可选）</label>';
+    const keyEnvI=document.createElement('input'); keyEnvI.placeholder='MY_API_KEY';
+    if(isEdit) keyEnvI.value=existing.keyEnv||''; k1.appendChild(keyEnvI);
+    const k2=document.createElement('div'); k2.innerHTML='<label>默认状态</label>';
+    const enS=document.createElement('select');
+    [[1,'启用'],[0,'停用']].forEach(([v,t])=>{const o=document.createElement('option');o.value=String(v);o.textContent=t;
+      if(isEdit ? existing.enabled : true) o.selected=(v===1); enS.appendChild(o);});
+    k2.appendChild(enS); f2.append(k1,k2); b.appendChild(f2);
+
+    const noteI=document.createElement('input'); noteI.placeholder='一句话说明这个 MCP 做什么';
+    if(isEdit) noteI.value=existing.note||'';
+    frow(b,'备注（可选）',noteI);
+
+    collect = ()=>{
+      const env={};
+      String(envI.value||'').split(',').map(x=>x.trim()).filter(Boolean).forEach(p=>{
+        const i=p.indexOf('='); if(i>0) env[p.slice(0,i).trim()]=p.slice(i+1).trim();
+      });
+      return { id:idI.value.trim().toLowerCase(), name:nameI.value.trim(), category:catI.value.trim()||'自定义',
+        transport:transS.value, command:cmdI.value.trim(), args:argsI.value.trim(), url:urlI.value.trim(),
+        env, keyEnv:keyEnvI.value.trim(), enabled:enS.value==='1', note:noteI.value.trim() };
+    };
+  }, async ()=>{
+    const body=collect();
+    const res=await fetch('/api/mcp/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const j=await res.json().catch(()=>({}));
+    if(!j.ok){ alert(j.error||'保存失败'); return false; }
+    await loadState(); return true;
+  });
+}
+
 function renderMcp(){
   const pane = $('pane-mcp');
   pane.innerHTML='';
+  const add=document.createElement('button'); add.className='primary'; add.textContent='＋ 添加自定义 MCP';
+  add.style.cssText='width:100%;margin-bottom:8px'; add.onclick=()=>openMcpForm(null);
+  pane.appendChild(add);
   (state.mcpAll||[]).forEach(s=>{
     const st = (state.mcp||[]).find(x=>x.id===s.id);
     const connected = st && st.connected;
     const el=document.createElement('div');
     el.className='item';
     el.innerHTML = '<div class="t"><span class="dot '+(s.enabled?(connected?'ok':'err'):'off')+'"></span>'+esc(s.name)+
+      (s.custom?' <span class="tag">自定义</span>':'')+
       '<span class="switch">'+(s.enabled?'已启用':'已停用')+'</span></div>'+
-      '<div class="d">'+esc(s.id)+(connected?' · '+st.toolCount+' 个工具':(s.enabled?' · '+(st&&st.error?esc(String(st.error).slice(0,70)):'连接中…'):''))+'</div>'+
+      '<div class="d">'+esc(s.id)+' · '+esc(s.transport||'stdio')+(connected?' · '+st.toolCount+' 个工具':(s.enabled?' · '+(st&&st.error?esc(String(st.error).slice(0,70)):'连接中…'):''))+'</div>'+
+      (s.command?'<div class="d" style="font-family:var(--mono);font-size:11px">'+esc(s.command)+(s.args&&s.args.length?' '+esc(s.args.join(' ')):'')+'</div>':'')+
+      (s.url?'<div class="d" style="font-family:var(--mono);font-size:11px">'+esc(s.url)+'</div>':'')+
       (s.needsKey && !s.hasKey ? '<div class="d" style="color:var(--warn)">需要密钥 '+esc(s.keyEnv)+'（在设置里填）</div>':'')+
       (s.note?'<div class="d">'+esc(s.note)+'</div>':'');
+    if(s.custom){
+      const acts=document.createElement('div'); acts.style.cssText='display:flex;gap:6px;margin-top:6px';
+      const edit=document.createElement('button'); edit.textContent='编辑'; edit.onclick=e=>{e.stopPropagation();openMcpForm(s);};
+      const del=document.createElement('button'); del.textContent='删除';
+      del.onclick=async e=>{e.stopPropagation(); if(!confirm('删除 MCP「'+s.name+'」？')) return;
+        const r=await fetch('/api/mcp/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:s.id})});
+        const j=await r.json().catch(()=>({})); if(!j.ok){alert(j.error||'删除失败');return;} await loadState();};
+      acts.append(edit,del); el.appendChild(acts);
+    }
     el.querySelector('.switch').onclick = async (e)=>{
       e.stopPropagation();
       const sw = e.target;
@@ -1101,14 +1196,60 @@ function renderMcp(){
   });
 }
 
+function openSkillEditor(existing){
+  const isEdit=!!existing;
+  let collect=()=>({});
+  showModal(isEdit?'编辑 Skill':'新建自定义 Skill', (ctl)=>{
+    const b=ctl.body;
+    if(!isEdit){
+      const nameI=document.createElement('input'); nameI.placeholder='英文小写，如 my-skill';
+      frow(b,'唯一名称（英文小写）',nameI,'用于文件夹名与调用名，如 <code>use_skill("my-skill")</code>');
+      const descI=document.createElement('input'); descI.placeholder='一句话说明做什么、什么时候用';
+      frow(b,'描述（可选）',descI);
+      collect=()=>({name:nameI.value.trim(), description:descI.value.trim()});
+      return;
+    }
+    // 编辑：读取正文
+    const tip=document.createElement('div'); tip.className='d'; tip.textContent='读取中…'; b.appendChild(tip);
+    const ta=document.createElement('textarea'); ta.style.cssText='width:100%;min-height:300px;font-family:var(--mono);font-size:12px';
+    ta.disabled=true; b.appendChild(ta);
+    fetch('/api/skills/read?name='+encodeURIComponent(existing.name)).then(r=>r.json()).then(j=>{
+      tip.textContent = j.ok ? '直接编辑 SKILL.md 正文，保存后立即生效。' : ('读取失败：'+(j.error||'未知'));
+      ta.disabled=!j.ok; if(j.content) ta.value=j.content;
+    });
+    collect=()=>({name:existing.name, content:ta.value});
+  }, async ()=>{
+    const body=collect();
+    const route=isEdit?'/api/skills/save':'/api/skills/create';
+    const res=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const j=await res.json().catch(()=>({}));
+    if(!j.ok){ alert(j.error||'保存失败'); return false; }
+    await loadState(); return true;
+  });
+}
+
 function renderSkills(){
   const pane=$('skillList'); pane.innerHTML='';
-  (state.skills||[]).forEach(sk=>{
+  const add=document.createElement('button'); add.className='primary'; add.textContent='＋ 新建自定义 Skill';
+  add.style.cssText='width:100%;margin-bottom:8px'; add.onclick=()=>openSkillEditor(null);
+  pane.appendChild(add);
+  const list=(state.skills||[]);
+  if(!list.length){ pane.insertAdjacentHTML('beforeend','<div class="d">还没安装 Skill，可在上方搜索框搜一个安装，或点上方按钮新建一个自己的。</div>'); return; }
+  list.forEach(sk=>{
     const el=document.createElement('div'); el.className='item';
     el.innerHTML='<div class="t"><span class="dot ok"></span>'+esc(sk.name)+' <span class="tag">'+esc(sk.scope)+'</span></div><div class="d">'+esc(sk.description||'')+'</div>';
-    pane.appendChild(el);
+    const acts=document.createElement('div'); acts.style.cssText='display:flex;gap:6px;margin-top:6px';
+    const edit=document.createElement('button'); edit.textContent='编辑'; edit.onclick=e=>{e.stopPropagation();openSkillEditor(sk);};
+    acts.appendChild(edit);
+    if(sk.scope!=='builtin'){
+      const del=document.createElement('button'); del.textContent='删除';
+      del.onclick=async e=>{e.stopPropagation(); if(!confirm('删除 Skill「'+sk.name+'」？')) return;
+        const r=await fetch('/api/skills/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:sk.name})});
+        const j=await r.json().catch(()=>({})); if(!j.ok){alert(j.error||'删除失败');return;} await loadState();};
+      acts.appendChild(del);
+    }
+    el.appendChild(acts); pane.appendChild(el);
   });
-  if(!(state.skills||[]).length){ pane.innerHTML='<div class="d">还没安装 Skill，上方搜索框里搜一个试试（如 pdf、docx、mcp-builder）。</div>'; }
 }
 
 function renderSettings(){

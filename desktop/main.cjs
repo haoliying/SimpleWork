@@ -117,18 +117,51 @@ function mergeDir(src, dest) {
   }
 }
 
-/** 把旧的 ~/.simplework 迁移进便携目录（复制，不动原目录） */
+/** 迁移只做一次；记录已删除的会话 ID，避免下次启动把删掉的旧对话又复制回来 */
+const MIGRATION_FLAG = '.migrated-v2';
+const TOMBSTONE_FILE = 'deleted-conversations.json';
+
+function readTombstones() {
+  try {
+    const p = path.join(CONFIG_DIR, TOMBSTONE_FILE);
+    return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 把旧的 ~/.simplework 迁移进便携目录（仅首次；复制，不动原目录） */
 function migrateLegacyConfig() {
   if (CONFIG_DIR === HOME_CONFIG_DIR || !fs.existsSync(HOME_CONFIG_DIR)) return;
+  const flag = path.join(CONFIG_DIR, MIGRATION_FLAG);
+  if (fs.existsSync(flag)) return; // 已迁移过，绝不再碰用户的数据
+
   const moved = [];
   for (const f of [...PORTABLE_FILES, '.env', 'desktop.json']) {
     if (copyFileIfMissing(path.join(HOME_CONFIG_DIR, f), path.join(CONFIG_DIR, f))) moved.push(f);
   }
   if (mergeDir(path.join(HOME_CONFIG_DIR, 'skills'), path.join(CONFIG_DIR, 'skills'))) moved.push('skills/');
-  if (mergeDir(path.join(HOME_CONFIG_DIR, 'conversations'), path.join(CONFIG_DIR, 'conversations'))) {
-    moved.push('conversations/');
+
+  // 会话：逐个复制，跳过用户已删除的（墓碑），避免"删了又回来"
+  const srcConv = path.join(HOME_CONFIG_DIR, 'conversations');
+  const dstConv = path.join(CONFIG_DIR, 'conversations');
+  const deleted = new Set(readTombstones());
+  if (fs.existsSync(srcConv)) {
+    fs.mkdirSync(dstConv, { recursive: true });
+    for (const f of fs.readdirSync(srcConv)) {
+      if (!f.endsWith('.json')) continue;
+      const id = f.replace(/\.json$/, '');
+      if (deleted.has(id)) continue;
+      const src = path.join(srcConv, f);
+      const dst = path.join(dstConv, f);
+      if (!fs.existsSync(dst)) {
+        try { fs.copyFileSync(src, dst); moved.push(`conversations/${f}`); } catch {}
+      }
+    }
   }
-  if (moved.length) log(`已从 ${HOME_CONFIG_DIR} 迁移：${moved.join('、')}`);
+
+  try { fs.writeFileSync(flag, JSON.stringify({ at: new Date().toISOString() }, null, 2)); } catch {}
+  if (moved.length) log(`首次迁移 ${HOME_CONFIG_DIR}：${moved.join('、')}`);
 }
 
 const ENV_TEMPLATE = [

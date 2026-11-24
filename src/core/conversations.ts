@@ -185,10 +185,25 @@ export class ConversationStore {
   remove(id: string): boolean {
     try {
       fs.unlinkSync(this.file(id));
-      return true;
     } catch {
       return false;
     }
+    // 记墓碑：便携版下次启动时不会再把 ~/.simplework 里的同名旧会话迁移回来
+    try {
+      const tombFile = path.join(path.dirname(this.dir), 'deleted-conversations.json');
+      let ids: string[] = [];
+      if (fs.existsSync(tombFile)) {
+        const parsed = JSON.parse(fs.readFileSync(tombFile, 'utf8'));
+        if (Array.isArray(parsed)) ids = parsed.map(String);
+      }
+      if (!ids.includes(id)) {
+        ids.push(id);
+        fs.writeFileSync(tombFile, JSON.stringify(ids, null, 2), 'utf8');
+      }
+    } catch {
+      /* 墓碑写入失败不影响删除本身 */
+    }
+    return true;
   }
 
   /** 清空上下文与展示消息（保留会话条目） */

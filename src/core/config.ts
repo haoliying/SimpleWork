@@ -54,6 +54,8 @@ export interface McpServerDef {
   requires?: string;
   homepage?: string;
   note?: string;
+  /** 用户自定义（可在界面编辑/删除） */
+  custom?: boolean;
 }
 
 export interface McpConfig {

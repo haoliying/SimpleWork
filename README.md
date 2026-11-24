@@ -196,6 +196,8 @@ sw mcp test filesystem     # 单独连一次看看
 sw mcp add my-tool npx -y some-mcp-package     # 手动加一个自己的
 ```
 
+**界面里也能自己定义 MCP**：左侧 `⑃ MCP` 面板顶部点「＋ 添加自定义 MCP」，填显示名、标识、传输方式（stdio / http / sse）、命令与参数或 URL、环境变量、Key 变量名即可；自定义卡片上有「编辑 / 删除」，内置 MCP 受保护不可改。保存后立即尝试连接，配置写进 exe 同级的 `mcp.json`。
+
 > Windows 上 `npx` / `uvx` 是 `.cmd`，无法直接 spawn。SimpleWork 会自动把它们包装成 `cmd.exe /c`，所以开箱即用。
 
 ---
@@ -218,6 +220,8 @@ sw skills list               # 已安装
 sw skills remove pdf
 sw skills create my-skill    # 生成一个 SKILL.md 模板自己写
 ```
+
+**界面里也能自己写 Skill**：左侧 `❖ Skills` 面板顶部点「＋ 新建自定义 Skill」，填名称即生成 `SKILL.md` 模板；每个 Skill 卡片上有「编辑 / 删除」，点编辑直接改 `SKILL.md` 正文，保存后立即生效（内置 Skill 不可改）。文件落在配置目录的 `skills/<名称>/SKILL.md`。CLI 对应 `sw skills create <名称>`。
 
 **不预置任何演示 Skill，也没有离线精选别名**：检索结果和安装路径都指向真实仓库目录；界面「安装」按钮用的也是同一个真实路径。
 
@@ -416,7 +420,8 @@ npm --prefix desktop run dist      # 打包：release/SimpleWork-<版本>-win-x6
 ```
 
 - 产物为 **portable 单文件 exe**：双击即用，无需安装
-- 仓库里已有一份现成产物：`release8/SimpleWork-0.1.0-win-x64.exe`（约 100 MB），不想打包可直接用
+- **配置迁移只做一次**：首次启动便携版会把旧的 `~/.simplework` 复制进来（写入 `.migrated-v2` 标记），之后不再重复；删除的会话会记入 `deleted-conversations.json`，重启后不会被旧文件复活
+- 仓库里已有一份现成产物：`release18/SimpleWork-0.1.0-win-x64.exe`（约 100 MB），不想打包可直接用
 
 ### 11.1 便携模式：配置跟 exe 走
 

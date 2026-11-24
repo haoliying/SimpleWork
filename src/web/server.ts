@@ -10,7 +10,7 @@ import { installSkill, removeSkill, searchRemote } from '../core/skills/installe
 import { ConversationStore, autoTitle, refsToContext } from '../core/conversations.js';
 import { sanitizeHistory } from '../core/history.js';
 import type { Conversation, ConvToolCall, ConvRef } from '../core/conversations.js';
-import { INSTALL_DIR, ensureDir, globalDir } from '../core/paths.js';
+import { INSTALL_DIR, ensureDir, globalDir, skillInstallDir } from '../core/paths.js';
 import { writeEnvVar } from '../core/env.js';
 import type { Agent } from '../core/agent.js';
 
@@ -136,10 +136,17 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
             name: s.name,
             category: s.category,
             enabled: s.enabled !== false,
+            transport: s.transport ?? 'stdio',
+            command: s.command,
+            args: s.args ?? [],
+            url: s.url,
+            env: s.env ?? {},
             needsKey: Boolean(s.needsKey),
             keyEnv: s.keyEnv,
             hasKey: s.keyEnv ? Boolean(process.env[s.keyEnv]) : true,
             note: s.note,
+            homepage: s.homepage,
+            custom: Boolean(s.custom),
             tools: (mcpLive.find((x) => x.id === s.id)?.tools ?? []) as string[],
           })),
           skills: skills.list().map((s) => ({
@@ -617,6 +624,73 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
         return json(res, { ok: true });
       }
 
+      // 新增/编辑自定义 MCP 服务器（def.id 存在则更新，否则新增）
+      if (req.method === 'POST' && route === '/api/mcp/save') {
+        const raw = JSON.parse((await readBody(req)) || '{}') as Record<string, unknown>;
+        const id = String(raw.id ?? '').trim().toLowerCase();
+        if (!/^[a-z0-9][a-z0-9._-]{0,39}$/.test(id)) {
+          return json(res, { error: '标识只能用小写字母、数字、点、下划线、连字符，长度 1-40' }, 400);
+        }
+        if (!String(raw.name ?? '').trim()) return json(res, { error: '请填写显示名称' }, 400);
+        const transport = (['stdio', 'http', 'sse'].includes(String(raw.transport)) ? raw.transport : 'stdio') as
+          'stdio' | 'http' | 'sse';
+        const args = Array.isArray(raw.args)
+          ? raw.args.map((x) => String(x)).filter((x) => x.trim())
+          : String(raw.args ?? '').split(/\s+/).filter(Boolean);
+        if (transport === 'stdio' && !String(raw.command ?? '').trim()) {
+          return json(res, { error: 'stdio 类型需要填写启动命令' }, 400);
+        }
+        if (transport !== 'stdio' && !String(raw.url ?? '').trim()) {
+          return json(res, { error: 'http/sse 类型需要填写 URL' }, 400);
+        }
+        const def = {
+          id,
+          name: String(raw.name).trim(),
+          category: String(raw.category ?? '自定义').trim() || '自定义',
+          enabled: raw.enabled !== false,
+          transport,
+          needsKey: Boolean(raw.needsKey),
+          keyEnv: String(raw.keyEnv ?? '').trim() || undefined,
+          note: String(raw.note ?? '').trim() || undefined,
+          requires: String(raw.requires ?? '').trim() || undefined,
+          homepage: String(raw.homepage ?? '').trim() || undefined,
+          custom: true,
+          ...(transport === 'stdio'
+            ? { command: String(raw.command).trim(), args }
+            : { url: String(raw.url).trim() }),
+          env:
+            raw.env && typeof raw.env === 'object'
+              ? Object.fromEntries(
+                  Object.entries(raw.env as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]),
+                )
+              : {},
+        };
+        const cfg = JSON.parse(JSON.stringify(store.mcp)) as typeof store.mcp;
+        const idx = cfg.servers.findIndex((s) => s.id === id);
+        // 校验：非自定义的内置 id 不允许被覆盖成自定义
+        if (idx >= 0 && !cfg.servers[idx].custom) {
+          return json(res, { error: `内置 MCP「${id}」不可编辑，请换一个标识` }, 400);
+        }
+        if (idx >= 0) cfg.servers[idx] = def;
+        else cfg.servers.push(def);
+        store.saveMcp(cfg);
+        return json(res, { ok: true, id });
+      }
+
+      // 删除自定义 MCP
+      if (req.method === 'POST' && route === '/api/mcp/remove') {
+        const { id } = JSON.parse((await readBody(req)) || '{}') as { id?: string };
+        if (!id) return json(res, { error: '缺少 id' }, 400);
+        const cfg = JSON.parse(JSON.stringify(store.mcp)) as typeof store.mcp;
+        const found = cfg.servers.find((s) => s.id === id);
+        if (!found) return json(res, { error: 'MCP 不存在' }, 404);
+        if (!found.custom) return json(res, { error: '内置 MCP 不可删除' }, 400);
+        cfg.servers = cfg.servers.filter((s) => s.id !== id);
+        store.saveMcp(cfg);
+        session.mcpStatus = session.mcpStatus.filter((x) => x.id !== id);
+        return json(res, { ok: true });
+      }
+
       if (req.method === 'GET' && route === '/api/skills/search') {
         const q = url.searchParams.get('q') ?? '';
         const outcome = await searchRemote(store, q, cwd);
@@ -637,6 +711,59 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
         removeSkill(store, name, cwd);
         skills.reload();
         return json(res, { ok: true });
+      }
+
+      // 读取 Skill 的 SKILL.md 正文（编辑回显）
+      if (req.method === 'GET' && route === '/api/skills/read') {
+        const name = (url.searchParams.get('name') ?? '').trim();
+        if (!name) return json(res, { error: '缺少 name' }, 400);
+        const meta = skills.get(name);
+        if (!meta) return json(res, { error: 'Skill 不存在' }, 404);
+        try {
+          return json(res, { ok: true, name, content: fs.readFileSync(meta.file, 'utf8'), file: meta.file });
+        } catch (e) {
+          return json(res, { error: (e as Error).message }, 400);
+        }
+      }
+
+      // 新建自定义 Skill（生成 SKILL.md 模板）
+      if (req.method === 'POST' && route === '/api/skills/create') {
+        const { name, description } = JSON.parse((await readBody(req)) || '{}') as {
+          name?: string;
+          description?: string;
+        };
+        const n = String(name ?? '').trim();
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(n)) {
+          return json(res, { error: '名称只能用字母、数字、点、下划线、连字符，长度 1-64' }, 400);
+        }
+        if (skills.get(n)) return json(res, { error: '同名 Skill 已存在' }, 400);
+        const dir = path.join(skillInstallDir(cwd), n);
+        fs.mkdirSync(dir, { recursive: true });
+        const desc = String(description ?? '').trim() || '一句话说明这个 Skill 做什么、什么时候该用它';
+        const template = `---\nname: ${n}\ndescription: ${desc}\n---\n\n# ${n}\n\n## 适用场景\n\n- 场景 1\n\n## 操作步骤\n\n1. 第一步\n2. 第二步\n\n## 注意事项\n\n- 注意点\n`;
+        fs.writeFileSync(path.join(dir, 'SKILL.md'), template, 'utf8');
+        skills.reload();
+        return json(res, { ok: true, name: n, dir });
+      }
+
+      // 保存 Skill 正文（仅可编辑用户目录里的自定义 Skill）
+      if (req.method === 'POST' && route === '/api/skills/save') {
+        const { name, content } = JSON.parse((await readBody(req)) || '{}') as {
+          name?: string;
+          content?: string;
+        };
+        const n = String(name ?? '').trim();
+        if (!n || typeof content !== 'string') return json(res, { error: '缺少 name 或 content' }, 400);
+        const meta = skills.get(n);
+        if (!meta) return json(res, { error: 'Skill 不存在' }, 404);
+        if (meta.scope === 'builtin') return json(res, { error: '内置 Skill 不可编辑' }, 400);
+        try {
+          fs.writeFileSync(meta.file, content, 'utf8');
+          skills.reload();
+          return json(res, { ok: true, name: n });
+        } catch (e) {
+          return json(res, { error: (e as Error).message }, 400);
+        }
       }
 
       if (req.method === 'POST' && route === '/api/reload') {
