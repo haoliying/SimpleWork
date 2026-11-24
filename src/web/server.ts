@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Session } from '../core/session.js';
 import { ConfigStore, DEFAULT_CONTEXT_COMPRESSION, normalizeProviderDef, suggestProviderId } from '../core/config.js';
-import type { ProviderDef } from '../core/config.js';
+import type { ProviderDef, McpServerDef } from '../core/config.js';
 import { createProviderFromDef } from '../core/llm/index.js';
 import { SkillRegistry } from '../core/skills/loader.js';
 import { installSkill, removeSkill, searchRemote } from '../core/skills/installer.js';
@@ -65,6 +65,60 @@ function readBody(req: http.IncomingMessage): Promise<string> {
     req.on('end', () => resolve(data));
     req.on('error', reject);
   });
+}
+
+/** 把表单提交或粘贴进来的 JSON 统一规范成一条可落盘的 MCP 定义 */
+function normalizeMcpDef(raw: unknown): { ok: true; def: McpServerDef } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'MCP 配置必须是 JSON 对象' };
+  }
+  const r = raw as Record<string, unknown>;
+  const nameRaw = String(r.name ?? '').trim();
+  let id = String(r.id ?? '').trim().toLowerCase();
+  if (!id) {
+    id = (nameRaw || '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  }
+  if (!/^[a-z0-9][a-z0-9._-]{0,39}$/.test(id)) {
+    return { ok: false, error: '标识只能用小写字母、数字、点、下划线、连字符，长度 1-40' };
+  }
+  const t = String(r.transport ?? r.type ?? '').toLowerCase();
+  const transport: 'stdio' | 'http' | 'sse' =
+    t === 'sse' ? 'sse'
+      : t === 'http' || t === 'streamable-http' ? 'http'
+        : t === 'stdio' ? 'stdio'
+          : String(r.url ?? '').trim() ? 'http' : 'stdio';
+  const command = String(r.command ?? '').trim();
+  const url = String(r.url ?? '').trim();
+  if (transport === 'stdio' && !command) return { ok: false, error: `「${id}」缺少启动命令 command` };
+  if (transport !== 'stdio' && !url) return { ok: false, error: `「${id}」缺少服务 URL` };
+  const args = Array.isArray(r.args)
+    ? r.args.map((x) => String(x)).filter((x) => x.trim())
+    : String(r.args ?? '').split(/\s+/).filter(Boolean);
+  const strMap = (v: unknown): Record<string, string> =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, String(x ?? '')]))
+      : {};
+  const env = strMap(r.env);
+  const headers = strMap(r.headers);
+  return {
+    ok: true,
+    def: {
+      id,
+      name: nameRaw || id,
+      category: String(r.category ?? '自定义').trim() || '自定义',
+      enabled: r.enabled !== false,
+      transport,
+      needsKey: Boolean(r.needsKey),
+      keyEnv: String(r.keyEnv ?? '').trim() || undefined,
+      note: String(r.note ?? '').trim() || undefined,
+      requires: String(r.requires ?? '').trim() || undefined,
+      homepage: String(r.homepage ?? '').trim() || undefined,
+      custom: true,
+      ...(transport === 'stdio' ? { command, args } : { url }),
+      ...(Object.keys(env).length ? { env } : {}),
+      ...(Object.keys(headers).length ? { headers } : {}),
+    },
+  };
 }
 
 export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHandle> {
@@ -141,6 +195,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
             args: s.args ?? [],
             url: s.url,
             env: s.env ?? {},
+            headers: s.headers ?? {},
             needsKey: Boolean(s.needsKey),
             keyEnv: s.keyEnv,
             hasKey: s.keyEnv ? Boolean(process.env[s.keyEnv]) : true,
@@ -624,57 +679,29 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
         return json(res, { ok: true });
       }
 
-      // 新增/编辑自定义 MCP 服务器（def.id 存在则更新，否则新增）
+      // 新增/编辑自定义 MCP 服务器：支持单个 def，或 servers 数组一次保存多个
       if (req.method === 'POST' && route === '/api/mcp/save') {
         const raw = JSON.parse((await readBody(req)) || '{}') as Record<string, unknown>;
-        const id = String(raw.id ?? '').trim().toLowerCase();
-        if (!/^[a-z0-9][a-z0-9._-]{0,39}$/.test(id)) {
-          return json(res, { error: '标识只能用小写字母、数字、点、下划线、连字符，长度 1-40' }, 400);
+        const incoming = Array.isArray(raw.servers) ? raw.servers : [raw];
+        if (!incoming.length) return json(res, { error: '没有可保存的 MCP 配置' }, 400);
+        const defs: McpServerDef[] = [];
+        for (const item of incoming) {
+          const one = normalizeMcpDef(item);
+          if (!one.ok) return json(res, { error: one.error }, 400);
+          defs.push(one.def);
         }
-        if (!String(raw.name ?? '').trim()) return json(res, { error: '请填写显示名称' }, 400);
-        const transport = (['stdio', 'http', 'sse'].includes(String(raw.transport)) ? raw.transport : 'stdio') as
-          'stdio' | 'http' | 'sse';
-        const args = Array.isArray(raw.args)
-          ? raw.args.map((x) => String(x)).filter((x) => x.trim())
-          : String(raw.args ?? '').split(/\s+/).filter(Boolean);
-        if (transport === 'stdio' && !String(raw.command ?? '').trim()) {
-          return json(res, { error: 'stdio 类型需要填写启动命令' }, 400);
-        }
-        if (transport !== 'stdio' && !String(raw.url ?? '').trim()) {
-          return json(res, { error: 'http/sse 类型需要填写 URL' }, 400);
-        }
-        const def = {
-          id,
-          name: String(raw.name).trim(),
-          category: String(raw.category ?? '自定义').trim() || '自定义',
-          enabled: raw.enabled !== false,
-          transport,
-          needsKey: Boolean(raw.needsKey),
-          keyEnv: String(raw.keyEnv ?? '').trim() || undefined,
-          note: String(raw.note ?? '').trim() || undefined,
-          requires: String(raw.requires ?? '').trim() || undefined,
-          homepage: String(raw.homepage ?? '').trim() || undefined,
-          custom: true,
-          ...(transport === 'stdio'
-            ? { command: String(raw.command).trim(), args }
-            : { url: String(raw.url).trim() }),
-          env:
-            raw.env && typeof raw.env === 'object'
-              ? Object.fromEntries(
-                  Object.entries(raw.env as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]),
-                )
-              : {},
-        };
         const cfg = JSON.parse(JSON.stringify(store.mcp)) as typeof store.mcp;
-        const idx = cfg.servers.findIndex((s) => s.id === id);
-        // 校验：非自定义的内置 id 不允许被覆盖成自定义
-        if (idx >= 0 && !cfg.servers[idx].custom) {
-          return json(res, { error: `内置 MCP「${id}」不可编辑，请换一个标识` }, 400);
+        for (const def of defs) {
+          const idx = cfg.servers.findIndex((s) => s.id === def.id);
+          // 校验：非自定义的内置 id 不允许被覆盖成自定义
+          if (idx >= 0 && !cfg.servers[idx].custom) {
+            return json(res, { error: `内置 MCP「${def.id}」不可编辑，请换一个标识` }, 400);
+          }
+          if (idx >= 0) cfg.servers[idx] = def;
+          else cfg.servers.push(def);
         }
-        if (idx >= 0) cfg.servers[idx] = def;
-        else cfg.servers.push(def);
         store.saveMcp(cfg);
-        return json(res, { ok: true, id });
+        return json(res, { ok: true, id: defs[0].id, saved: defs.length });
       }
 
       // 删除自定义 MCP

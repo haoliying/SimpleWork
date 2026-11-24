@@ -1077,11 +1077,49 @@ function renderModels(){
   pane.appendChild(tip);
 }
 
+/* 解析常见的 MCP 配置 JSON：mcpServers 映射 / 单个服务对象 / 对象数组 / {servers:[...]} */
+function parseMcpJson(text){
+  const raw=String(text||'').trim();
+  if(!raw) throw new Error('请先粘贴 JSON 配置');
+  let data;
+  try{ data=JSON.parse(raw); }catch(e){ throw new Error('JSON 格式错误：'+e.message); }
+  const defs=[];
+  const slug=v=>String(v||'').toLowerCase().replace(/[^a-z0-9._-]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40);
+  const add=(key,v)=>{
+    if(!v || typeof v!=='object' || Array.isArray(v)) return;
+    const d=Object.assign({},v);
+    d.id=slug(d.id||key);
+    d.name=String(d.name||key||d.id||'').trim()||d.id;
+    let t=String(d.transport||d.type||'').toLowerCase();
+    if(t==='streamable-http') t='http';
+    if(!['stdio','http','sse'].includes(t)) t = d.url && !d.command ? 'http' : 'stdio';
+    d.transport=t; delete d.type;
+    defs.push(d);
+  };
+  if(Array.isArray(data)) data.forEach((x,i)=>add((x&&x.id)||('mcp-'+(i+1)),x));
+  else if(data && typeof data==='object'){
+    if(data.mcpServers && typeof data.mcpServers==='object' && !Array.isArray(data.mcpServers)){
+      Object.entries(data.mcpServers).forEach(([k,v])=>add(k,v));
+    }else if(Array.isArray(data.servers)){
+      data.servers.forEach((x,i)=>add((x&&x.id)||('mcp-'+(i+1)),x));
+    }else add('',data);
+  }
+  if(!defs.length) throw new Error('没识别到 MCP 配置，支持 mcpServers 对象、单个服务对象或对象数组');
+  return defs;
+}
+
 function openMcpForm(existing){
   const isEdit = !!existing;
   let collect = ()=>({});
+  let payload = ()=>({});
+  let mode='form', parsed=null, jsonArea, jsonDirty=false, statusLine, formWrap, jsonWrap, formTab, jsonTab, syncFields;
   showModal(isEdit?'编辑 MCP 服务器':'添加自定义 MCP 服务器', (ctl)=>{
-    const b=ctl.body;
+    const tabs=document.createElement('div'); tabs.style.cssText='display:flex;gap:6px;margin-bottom:10px';
+    formTab=document.createElement('button'); formTab.textContent='表单填写';
+    jsonTab=document.createElement('button'); jsonTab.textContent='粘贴 JSON';
+    tabs.append(formTab,jsonTab); ctl.body.appendChild(tabs);
+    formWrap=document.createElement('div'); ctl.body.appendChild(formWrap);
+    const b=formWrap;
     const nameI=document.createElement('input'); nameI.placeholder='例如：我的数据库 MCP';
     if(isEdit) nameI.value=existing.name||'';
     frow(b,'显示名称',nameI);
@@ -1146,10 +1184,80 @@ function openMcpForm(existing){
       });
       return { id:idI.value.trim().toLowerCase(), name:nameI.value.trim(), category:catI.value.trim()||'自定义',
         transport:transS.value, command:cmdI.value.trim(), args:argsI.value.trim(), url:urlI.value.trim(),
-        env, keyEnv:keyEnvI.value.trim(), enabled:enS.value==='1', note:noteI.value.trim() };
+        env, keyEnv:keyEnvI.value.trim(), enabled:enS.value==='1', note:noteI.value.trim(),
+        headers: (parsed&&parsed[0]&&parsed[0].headers)||(existing&&existing.headers)||{} };
+    };
+
+    // ---- JSON 粘贴模式 ----
+    jsonWrap=document.createElement('div'); jsonWrap.style.display='none';
+    const jsonTip=document.createElement('div'); jsonTip.className='tip';
+    jsonTip.innerHTML='直接粘贴 Claude Desktop / Cursor 风格的 <code>mcpServers</code> 配置，或单个服务对象 / 对象数组，保存时自动转换成 SimpleWork 配置。';
+    jsonWrap.appendChild(jsonTip);
+    jsonArea=document.createElement('textarea');
+    jsonArea.style.cssText='width:100%;min-height:250px;box-sizing:border-box;font-family:var(--mono);font-size:12px;line-height:1.55;resize:vertical;margin-top:6px';
+    jsonArea.placeholder='{"mcpServers":{"my-db":{"command":"npx","args":["-y","@scope/pkg"]}}}';
+    jsonArea.oninput=()=>{ jsonDirty=true; };
+    jsonWrap.appendChild(jsonArea);
+    const jsonActs=document.createElement('div'); jsonActs.style.cssText='display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;align-items:center';
+    const fillBtn=document.createElement('button'); fillBtn.textContent='解析并填入表单';
+    fillBtn.onclick=()=>{
+      try{
+        parsed=parseMcpJson(jsonArea.value); jsonDirty=false;
+        applyToForm(parsed[0]); switchMode('form');
+        statusLine.style.color='var(--ok)';
+        statusLine.textContent='已解析 '+parsed.length+' 个 MCP；当前显示第 1 个，保存时一次写入全部。';
+      }catch(e){ alert(e.message); }
+    };
+    const fmtBtn=document.createElement('button'); fmtBtn.textContent='格式化';
+    fmtBtn.onclick=()=>{ try{ jsonArea.value=JSON.stringify(JSON.parse(jsonArea.value),null,2); jsonDirty=true; }catch(e){ alert('JSON 格式错误：'+e.message); } };
+    const sampleBtn=document.createElement('button'); sampleBtn.textContent='填入示例';
+    sampleBtn.onclick=()=>{
+      jsonArea.value=JSON.stringify({mcpServers:{'my-files':{command:'npx',args:['-y','@modelcontextprotocol/server-filesystem','{{WORKSPACE}}']}}},null,2);
+      jsonDirty=true;
+    };
+    jsonActs.append(fillBtn,fmtBtn,sampleBtn); jsonWrap.appendChild(jsonActs);
+    statusLine=document.createElement('div'); statusLine.style.cssText='font-size:12px;color:var(--muted);margin-top:6px';
+    jsonWrap.appendChild(statusLine);
+    ctl.body.appendChild(jsonWrap);
+
+    const applyToForm=(d)=>{
+      nameI.value=d.name||'';
+      if(!isEdit) idI.value=d.id||'';
+      transS.value=['stdio','http','sse'].includes(d.transport)?d.transport:'stdio'; syncFields();
+      catI.value=d.category||'';
+      cmdI.value=d.command||'';
+      argsI.value=Array.isArray(d.args)?d.args.join(' '):String(d.args||'');
+      urlI.value=d.url||'';
+      envI.value=(d.env&&typeof d.env==='object')?Object.entries(d.env).map(([k,v])=>k+'='+v).join(', '):'';
+      keyEnvI.value=d.keyEnv||'';
+      enS.value=d.enabled===false?'0':'1';
+      noteI.value=d.note||'';
+    };
+    const switchMode=(m)=>{
+      if(m==='json' && !jsonDirty){
+        const one=collect();
+        const list=(parsed&&parsed.length>1)?[one,...parsed.slice(1)]:[one];
+        jsonArea.value=JSON.stringify(list.length===1?list[0]:{servers:list},null,2);
+        jsonDirty=false;
+      }
+      mode=m;
+      formWrap.style.display = m==='form'?'':'none';
+      jsonWrap.style.display = m==='json'?'':'none';
+      formTab.className = m==='form'?'primary':'ghost';
+      jsonTab.className = m==='json'?'primary':'ghost';
+    };
+    formTab.onclick=()=>switchMode('form');
+    jsonTab.onclick=()=>switchMode('json');
+    formTab.className='primary'; jsonTab.className='ghost';
+
+    payload=()=>{
+      if(mode==='json') return { servers: parseMcpJson(jsonArea.value) };
+      const one=collect();
+      return (parsed&&parsed.length>1) ? { servers:[one,...parsed.slice(1)] } : one;
     };
   }, async ()=>{
-    const body=collect();
+    let body;
+    try{ body=payload(); }catch(e){ alert(e.message||'JSON 解析失败'); return false; }
     const res=await fetch('/api/mcp/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const j=await res.json().catch(()=>({}));
     if(!j.ok){ alert(j.error||'保存失败'); return false; }

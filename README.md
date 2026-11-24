@@ -196,7 +196,12 @@ sw mcp test filesystem     # 单独连一次看看
 sw mcp add my-tool npx -y some-mcp-package     # 手动加一个自己的
 ```
 
-**界面里也能自己定义 MCP**：左侧 `⑃ MCP` 面板顶部点「＋ 添加自定义 MCP」，填显示名、标识、传输方式（stdio / http / sse）、命令与参数或 URL、环境变量、Key 变量名即可；自定义卡片上有「编辑 / 删除」，内置 MCP 受保护不可改。保存后立即尝试连接，配置写进 exe 同级的 `mcp.json`。
+**界面里也能自己定义 MCP**：左侧 `⑃ MCP` 面板顶部点「＋ 添加自定义 MCP」，弹窗支持两种输入方式：
+
+- **表单填写**：填显示名、标识、传输方式（stdio / http / sse）、命令与参数或 URL、环境变量、Key 变量名。
+- **粘贴 JSON**：直接把别处复制来的配置粘进去，点「解析并填入表单」可回填并微调，也可以直接保存。支持 Claude Desktop / Cursor 常见的 `{"mcpServers":{...}}` 映射、单个服务对象、对象数组及 `{"servers":[...]}`；`command/args/env/url/headers` 会自动转换，`type:"sse"` 会识别为 sse。一次粘贴多个 server 会批量写入。
+
+自定义卡片上有「编辑 / 删除」，内置 MCP 受保护不可改。保存后立即尝试连接，配置写进 exe 同级的 `mcp.json`。
 
 > Windows 上 `npx` / `uvx` 是 `.cmd`，无法直接 spawn。SimpleWork 会自动把它们包装成 `cmd.exe /c`，所以开箱即用。
 
