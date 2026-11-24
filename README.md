@@ -201,7 +201,9 @@ sw mcp add my-tool npx -y some-mcp-package     # 手动加一个自己的
 - **表单填写**：填显示名、标识、传输方式（stdio / http / sse）、命令与参数或 URL、环境变量、Key 变量名。
 - **粘贴 JSON**：直接把别处复制来的配置粘进去，点「解析并填入表单」可回填并微调，也可以直接保存。支持 Claude Desktop / Cursor 常见的 `{"mcpServers":{...}}` 映射、单个服务对象、对象数组及 `{"servers":[...]}`；`command/args/env/url/headers` 会自动转换，`type:"sse"` 会识别为 sse。一次粘贴多个 server 会批量写入。
 
-自定义卡片上有「编辑 / 删除」，内置 MCP 受保护不可改。保存后立即尝试连接，配置写进 exe 同级的 `mcp.json`。
+自定义卡片上有「编辑 / 删除」，内置 MCP 受保护不可改。配置写进 `mcp.json`（工作区有 `.simplework/` 时写项目级，否则写配置目录）。
+
+**保存即生效**：保存、启用或点卡片上的「重连」后会立刻建立连接，当前会话**下一轮**就能拿到新工具，不需要重启程序。停用/删除会同步断开并下线工具。连接失败时卡片直接显示原因，并会带出底层错误（如 `ECONNREFUSED`、`ENOTFOUND`、超时），不再只有一句 `fetch failed`。
 
 > Windows 上 `npx` / `uvx` 是 `.cmd`，无法直接 spawn。SimpleWork 会自动把它们包装成 `cmd.exe /c`，所以开箱即用。
 

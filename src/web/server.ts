@@ -166,6 +166,8 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
 
       if (req.method === 'GET' && route === '/api/state') {
         const mcpLive = session.mcp.status();
+        // 连接失败的 server 不会进入 status()，用启动时的 mcpStatus 补齐，界面才看得到失败原因
+        const mcpMerged = [...mcpLive, ...session.mcpStatus.filter((s) => !mcpLive.some((l) => l.id === s.id))];
         json(res, {
           cwd,
           globalDir: globalDir(),
@@ -184,7 +186,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
             defaultModel: p.defaultModel,
             models: p.models.map((m) => ({ id: m.id, label: m.label, context: m.context, tools: m.tools })),
           })),
-          mcp: mcpLive.length ? mcpLive : session.mcpStatus,
+          mcp: mcpMerged,
           mcpAll: store.mcp.servers.map((s) => ({
             id: s.id,
             name: s.name,
@@ -667,6 +669,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
         cfg.servers = cfg.servers.map((s) => (s.id === id ? { ...s, enabled: Boolean(enabled) } : s));
         store.saveMcp(cfg);
         // 立即连接或断开
+        await session.mcp.disconnect(id);
         if (enabled) {
           const def = store.mcp.servers.find((s) => s.id === id);
           if (def) {
@@ -676,7 +679,22 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
             return json(res, { ok: true, status: st });
           }
         }
+        session.mcpStatus = session.mcpStatus.filter((x) => x.id !== id);
         return json(res, { ok: true });
+      }
+
+      // 重新连接单个 MCP（不改配置，用于失败后重试 / 刷新工具列表）
+      if (req.method === 'POST' && route === '/api/mcp/reconnect') {
+        const { id } = JSON.parse((await readBody(req)) || '{}') as { id?: string };
+        if (!id) return json(res, { error: '缺少 id' }, 400);
+        const def = store.mcp.servers.find((s) => s.id === id);
+        if (!def) return json(res, { error: 'MCP 不存在' }, 404);
+        if (def.enabled === false) return json(res, { error: '该 MCP 已停用，请先启用' }, 400);
+        await session.mcp.disconnect(id);
+        const st = await session.mcp.connect(def, cwd, 45000);
+        session.mcpStatus = [...session.mcpStatus.filter((x) => x.id !== id), st];
+        log(st.connected ? `MCP ${id} 已连接（${st.toolCount} 工具）` : `MCP ${id} 失败：${st.error}`);
+        return json(res, { ok: true, status: st });
       }
 
       // 新增/编辑自定义 MCP 服务器：支持单个 def，或 servers 数组一次保存多个
@@ -701,7 +719,30 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
           else cfg.servers.push(def);
         }
         store.saveMcp(cfg);
-        return json(res, { ok: true, id: defs[0].id, saved: defs.length });
+        // 保存后立即建立（或断开）连接：当前会话下一轮就能拿到新工具，无需重启
+        const statuses = await Promise.all(
+          defs.map(async (def) => {
+            await session.mcp.disconnect(def.id);
+            if (def.enabled === false) {
+              return {
+                id: def.id,
+                name: def.name,
+                enabled: false,
+                transport: def.transport ?? 'stdio',
+                connected: false,
+                toolCount: 0,
+                tools: [] as string[],
+              };
+            }
+            const live = store.mcp.servers.find((s) => s.id === def.id) ?? def;
+            const st = await session.mcp.connect(live, cwd, 45000);
+            log(st.connected ? `MCP ${def.id} 已连接（${st.toolCount} 工具）` : `MCP ${def.id} 失败：${st.error}`);
+            return st;
+          }),
+        );
+        const touched = new Set(statuses.map((s) => s.id));
+        session.mcpStatus = [...session.mcpStatus.filter((x) => !touched.has(x.id)), ...statuses];
+        return json(res, { ok: true, id: defs[0].id, saved: defs.length, statuses });
       }
 
       // 删除自定义 MCP
@@ -714,6 +755,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
         if (!found.custom) return json(res, { error: '内置 MCP 不可删除' }, 400);
         cfg.servers = cfg.servers.filter((s) => s.id !== id);
         store.saveMcp(cfg);
+        await session.mcp.disconnect(id);
         session.mcpStatus = session.mcpStatus.filter((x) => x.id !== id);
         return json(res, { ok: true });
       }

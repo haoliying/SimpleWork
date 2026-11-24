@@ -1261,7 +1261,13 @@ function openMcpForm(existing){
     const res=await fetch('/api/mcp/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const j=await res.json().catch(()=>({}));
     if(!j.ok){ alert(j.error||'保存失败'); return false; }
-    await loadState(); return true;
+    await loadState();
+    const bad=(j.statuses||[]).filter(x=>x.enabled!==false && !x.connected);
+    if(bad.length){
+      alert('配置已保存，但连接失败：\n'+bad.map(x=>'· '+x.id+'：'+(x.error||'未知错误')).join('\n')+
+        '\n\n可在卡片上点「重连」重试，或检查 URL / Key / 内网连通性。');
+    }
+    return true;
   });
 }
 
@@ -1271,6 +1277,10 @@ function renderMcp(){
   const add=document.createElement('button'); add.className='primary'; add.textContent='＋ 添加自定义 MCP';
   add.style.cssText='width:100%;margin-bottom:8px'; add.onclick=()=>openMcpForm(null);
   pane.appendChild(add);
+  const tip=document.createElement('div'); tip.className='d';
+  tip.style.cssText='font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.7';
+  tip.innerHTML='保存或启用后会立即连接，当前会话下一轮就能用上新工具，无需重启。<br>连不上时点卡片上的「重连」查看具体错误。';
+  pane.appendChild(tip);
   (state.mcpAll||[]).forEach(s=>{
     const st = (state.mcp||[]).find(x=>x.id===s.id);
     const connected = st && st.connected;
@@ -1279,20 +1289,34 @@ function renderMcp(){
     el.innerHTML = '<div class="t"><span class="dot '+(s.enabled?(connected?'ok':'err'):'off')+'"></span>'+esc(s.name)+
       (s.custom?' <span class="tag">自定义</span>':'')+
       '<span class="switch">'+(s.enabled?'已启用':'已停用')+'</span></div>'+
-      '<div class="d">'+esc(s.id)+' · '+esc(s.transport||'stdio')+(connected?' · '+st.toolCount+' 个工具':(s.enabled?' · '+(st&&st.error?esc(String(st.error).slice(0,70)):'连接中…'):''))+'</div>'+
+      '<div class="d">'+esc(s.id)+' · '+esc(s.transport||'stdio')+(connected?' · '+st.toolCount+' 个工具':(s.enabled?' · '+(st&&st.error?esc(String(st.error).slice(0,120)):(st?'连接中…':'未连接，点「重连」')):''))+'</div>'+
       (s.command?'<div class="d" style="font-family:var(--mono);font-size:11px">'+esc(s.command)+(s.args&&s.args.length?' '+esc(s.args.join(' ')):'')+'</div>':'')+
       (s.url?'<div class="d" style="font-family:var(--mono);font-size:11px">'+esc(s.url)+'</div>':'')+
       (s.needsKey && !s.hasKey ? '<div class="d" style="color:var(--warn)">需要密钥 '+esc(s.keyEnv)+'（在设置里填）</div>':'')+
       (s.note?'<div class="d">'+esc(s.note)+'</div>':'');
+    const acts=document.createElement('div'); acts.style.cssText='display:flex;gap:6px;margin-top:6px;flex-wrap:wrap';
+    const re=document.createElement('button'); re.textContent='重连'; re.title='断开并重新连接，刷新工具列表';
+    re.onclick=async e=>{
+      e.stopPropagation();
+      re.disabled=true; re.textContent='连接中…';
+      try{
+        const r=await fetch('/api/mcp/reconnect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:s.id})});
+        const j=await r.json().catch(()=>({}));
+        if(!j.ok){ alert(j.error||'重连失败'); return; }
+        if(!j.status || !j.status.connected) alert('连接失败：'+((j.status&&j.status.error)||'未知错误'));
+        await loadState();
+      } finally { re.disabled=false; re.textContent='重连'; }
+    };
+    acts.appendChild(re);
     if(s.custom){
-      const acts=document.createElement('div'); acts.style.cssText='display:flex;gap:6px;margin-top:6px';
       const edit=document.createElement('button'); edit.textContent='编辑'; edit.onclick=e=>{e.stopPropagation();openMcpForm(s);};
       const del=document.createElement('button'); del.textContent='删除';
       del.onclick=async e=>{e.stopPropagation(); if(!confirm('删除 MCP「'+s.name+'」？')) return;
         const r=await fetch('/api/mcp/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:s.id})});
         const j=await r.json().catch(()=>({})); if(!j.ok){alert(j.error||'删除失败');return;} await loadState();};
-      acts.append(edit,del); el.appendChild(acts);
+      acts.append(edit,del);
     }
+    el.appendChild(acts);
     el.querySelector('.switch').onclick = async (e)=>{
       e.stopPropagation();
       const sw = e.target;

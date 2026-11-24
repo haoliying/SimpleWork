@@ -131,7 +131,11 @@ export class McpManager {
       for (const t of tools) this.byFullName.set(t.full, { serverId: def.id, raw: t.raw });
       return { ...base, connected: true, toolCount: tools.length, tools: tools.map((t) => t.raw) };
     } catch (err) {
-      const message = (err as Error).message ?? String(err);
+      const e = err as Error & { cause?: { message?: string; code?: string } };
+      let message = e.message ?? String(err);
+      // fetch failed 本身没有信息量，把底层 cause（ECONNREFUSED / ENOTFOUND / 超时）带出来
+      const detail = [e.cause?.code, e.cause?.message].filter(Boolean).join(' ');
+      if (detail && !message.includes(detail)) message += `（${detail}）`;
       return { ...base, connected: false, error: message };
     }
   }
@@ -180,6 +184,19 @@ export class McpManager {
     }
     const text = parts.join('\n') || '（工具无输出）';
     return res.isError ? `MCP 工具返回错误：\n${text}` : text;
+  }
+
+  /** 断开单个服务器并注销它的工具（停用、删除或编辑配置后重连时调用） */
+  async disconnect(id: string): Promise<void> {
+    const entry = this.entries.get(id);
+    if (!entry) return;
+    this.entries.delete(id);
+    for (const t of entry.tools) this.byFullName.delete(t.full);
+    try {
+      await entry.client.close();
+    } catch {
+      /* 关闭失败不影响后续重连 */
+    }
   }
 
   async closeAll(): Promise<void> {
