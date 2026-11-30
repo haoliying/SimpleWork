@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { httpFetch } from '../http.js';
 import { expandString } from '../env.js';
+import { kbStoreFor } from '../kb/store.js';
 import type { Tool, ToolContext, ToolResult } from './types.js';
 
 const IGNORE_DIRS = new Set([
@@ -537,6 +538,48 @@ export const builtinTools: Tool[] = [
       const name = String(args.name ?? '').trim();
       const body = ctx.skills.load(name);
       return { content: body, isError: body.startsWith('未找到 skill') };
+    },
+  },
+  {
+    name: 'kb_search',
+    description:
+      '检索本机知识库（用户导入的文档）。当问题涉及单位内部资料、产品手册、制度流程、项目文档等你不知道的内容时，先调用它。可用多个不同的关键词各搜一次以提高召回。',
+    readOnly: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '检索词，尽量用资料里可能出现的名词，多个关键词用空格分隔' },
+        kb: { type: 'string', description: '可选：只在这个知识库里搜（知识库名称或 ID）' },
+        topK: { type: 'number', description: '返回片段数，默认 5，最多 10' },
+      },
+      required: ['query'],
+    },
+    async execute(args, ctx): Promise<ToolResult> {
+      const query = String(args.query ?? '').trim();
+      if (!query) return { content: '缺少 query', isError: true };
+      if (ctx.store.app.kb.enabled === false) {
+        return { content: '知识库功能已在设置中关闭。', isError: true };
+      }
+      const store = kbStoreFor(ctx.cwd);
+      const all = store.list();
+      if (!all.length) {
+        return { content: '当前还没有知识库。可在界面左侧「📚 知识库」里新建并导入文档。', isError: true };
+      }
+      let ids: string[] | undefined;
+      const wanted = String(args.kb ?? '').trim();
+      if (wanted) {
+        const hit = all.find((m) => m.id === wanted || m.name === wanted);
+        if (!hit) return { content: `没有找到知识库：${wanted}`, isError: true };
+        ids = [hit.id];
+      }
+      const topK = Math.max(1, Math.min(10, Number(args.topK) || 5));
+      const hits = store.search(query, { ids, topK, maxChars: 6000 });
+      if (!hits.length) return { content: `知识库里没有检索到「${query}」相关内容。` };
+      const lines = hits.map(
+        (h, i) =>
+          `[K${i + 1}] ${h.kbName} / ${h.docName}${h.heading ? ` / ${h.heading}` : ''}（第 ${h.ordinal} 段）\n${truncate(h.text, 1200)}`,
+      );
+      return { content: `命中 ${hits.length} 条：\n\n${lines.join('\n\n')}` };
     },
   },
 ];

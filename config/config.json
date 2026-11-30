@@ -17,6 +17,12 @@
       "minOldMessages": 6
     }
   },
+  "kb": {
+    "enabled": true,
+    "autoSearch": true,
+    "topK": 5,
+    "maxChars": 4000
+  },
   "tools": {
     "mcpEnabled": true,
     "mcpToolNamePrefix": "mcp__",
@@ -33,7 +39,8 @@
       "web_search": true,
       "web_fetch": true,
       "todo_write": true,
-      "use_skill": true
+      "use_skill": true,
+      "kb_search": true
     }
   },
   "shell": {

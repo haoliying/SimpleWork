@@ -291,6 +291,35 @@ mark.hit.cur{background:#ffd23f;box-shadow:0 0 0 2px rgba(255,180,0,.35)}
 .msg.me .bubble blockquote{background:rgba(255,255,255,.16);color:#eaf0ff;border-left-color:rgba(255,255,255,.55)}
 .msg.me .bubble h2{border-bottom-color:rgba(255,255,255,.35)}
 
+/* ---------- 本地知识库 ---------- */
+.kbset{display:flex;gap:10px;align-items:center;font-size:12px;color:var(--muted);margin-bottom:2px;flex-wrap:wrap}
+.kbset label{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+.kbset input[type=number]{border:1px solid var(--border);border-radius:6px;padding:1px 4px;font-size:12px;width:46px}
+.kbcard .kbacts{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.kbcard .kbacts button{padding:3px 9px;font-size:12px}
+#pane-kb .item{position:relative}
+#pane-kb .item .t{padding-right:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pane-kb .item .del{position:absolute;right:5px;top:4px;color:var(--muted);font-size:14px;line-height:1;
+  padding:2px 6px;border-radius:6px;cursor:pointer;opacity:.55;transition:opacity .12s}
+#pane-kb .item:hover .del{opacity:1}
+#pane-kb .item .del:hover{background:#fee2e2;color:var(--err)}
+.kbhead b{font-size:13.5px}
+.kbhead .d{font-size:12px;color:var(--muted);margin-top:2px}
+.kbtoast{position:fixed;left:50%;bottom:86px;transform:translateX(-50%);background:rgba(17,24,39,.92);color:#fff;
+  font-size:12.5px;padding:7px 14px;border-radius:20px;opacity:0;transition:opacity .25s;z-index:99;pointer-events:none}
+.kbhit{margin:8px 0 0;border:1px solid #dbe6f8;background:#f7faff;border-radius:8px;font-size:12px}
+.kbhit>summary{cursor:pointer;padding:5px 10px;color:var(--accent);list-style:none;user-select:none}
+.kbhit>summary::-webkit-details-marker{display:none}
+.kbhit .kbrow{padding:6px 10px;border-top:1px dashed #e2e9f5}
+.kbhit .kh{font-weight:600;color:var(--text)}
+.kbhit .ks{margin-left:6px;font-weight:400;color:var(--muted)}
+.kbhit .kx{color:var(--muted);margin-top:2px;line-height:1.55;white-space:pre-wrap}
+.msg.me .kbhit{background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.4)}
+.msg.me .kbhit>summary{color:#eaf0ff}
+.msg.me .kbhit .kh{color:#fff}
+.msg.me .kbhit .kx{color:#e8efff}
+.msg.me .kbhit .kbrow{border-top-color:rgba(255,255,255,.28)}
+
 /* ---------- 执行过程（默认收起，不主动展示） ---------- */
 .steps{border:1px dashed var(--border);border-radius:8px;margin:8px 0 0;background:#fcfcfd}
 .msg.me .steps{border-color:rgba(255,255,255,.5);background:rgba(255,255,255,.1)}
@@ -328,6 +357,7 @@ mark.hit.cur{background:#ffd23f;box-shadow:0 0 0 2px rgba(255,180,0,.35)}
       <div class="rail-btn" data-pane="models" title="模型">◈</div>
       <div class="rail-btn" data-pane="mcp" title="MCP">⑃</div>
       <div class="rail-btn" data-pane="skills" title="Skills">❖</div>
+      <div class="rail-btn" data-pane="kb" title="本地知识库">📚</div>
       <div class="rail-btn" data-pane="settings" title="设置">⚙</div>
       <div class="spacer"></div>
       <div class="rail-btn" id="collapseBtn" title="折叠 / 展开侧栏">⇤</div>
@@ -356,6 +386,7 @@ mark.hit.cur{background:#ffd23f;box-shadow:0 0 0 2px rgba(255,180,0,.35)}
           <div style="height:8px"></div>
           <div id="skillList"></div>
         </div>
+        <div class="pane" id="pane-kb"></div>
         <div class="pane" id="pane-settings"></div>
       </div>
     </aside>
@@ -641,7 +672,7 @@ function showPane(name){
   setCollapsed(false);
   tabs.forEach(x=>x.classList.toggle('active', x.dataset.pane===name));
   document.querySelectorAll('.pane').forEach(x=>x.classList.toggle('active', x.id==='pane-'+name));
-  $('sideTitle').textContent = {chat:'历史对话',models:'模型',mcp:'MCP',skills:'Skills',settings:'设置'}[name]||'';
+  $('sideTitle').textContent = {chat:'历史对话',models:'模型',mcp:'MCP',skills:'Skills',kb:'本地知识库',settings:'设置'}[name]||'';
 }
 
 /* ---------- 消息渲染 ---------- */
@@ -796,6 +827,7 @@ function renderStoredMsg(m){
   if (m.text) body.innerHTML = md(m.text); else body.textContent = '（无输出）';
   b.appendChild(body);
   insertRefCards(b, m.refs);
+  if (m.kb && m.kb.length) insertKbCards(b, m.kb);
   if ((m.tools||[]).length){
     const box = stepsBox(b);
     (m.tools||[]).forEach(t=>{
@@ -1596,6 +1628,238 @@ function renderSkills(){
   });
 }
 
+/* ---------- 本地知识库 ---------- */
+let kbMode = 'list';      // list | docs | search
+let kbCurrentId = null;
+
+function fmtKB(n){
+  n = Number(n)||0;
+  if (n >= 1024*1024) return (n/1024/1024).toFixed(1)+'MB';
+  if (n >= 1024) return (n/1024).toFixed(0)+'KB';
+  return n+'B';
+}
+function fmtChars2(n){
+  n = Number(n)||0;
+  return n >= 1000 ? (n/1000).toFixed(1)+'k 字' : n+' 字';
+}
+
+async function kbPost(url, body){
+  let j = {};
+  try{
+    const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    j = await r.json().catch(()=>({}));
+  }catch(e){ alert('请求失败：'+e.message); return null; }
+  if (j.error){ alert(j.error); return null; }
+  if (j.failed && j.failed.length){
+    alert('这些文件没导入成功：\n\n'+j.failed.map(f=>'· '+f.name+'：'+f.error).join('\n'));
+  }
+  await loadState();
+  return j;
+}
+
+async function kbImport(id){
+  if (DESK && DESK.pickFiles){
+    const paths = await DESK.pickFiles();
+    if (!paths || !paths.length) return;
+    const j = await kbPost('/api/kb/add-path', { id, paths });
+    if (j && j.added && j.added.length) kbToast('已导入 '+j.added.length+' 个文件');
+    return;
+  }
+  const input = document.createElement('input');
+  input.type='file'; input.multiple=true;
+  input.onchange = async ()=>{
+    const files=[...input.files]; if(!files.length) return;
+    kbToast('正在解析 '+files.length+' 个文件…');
+    const payload=[];
+    for(const f of files){
+      const b64 = await new Promise((res,rej)=>{
+        const rd=new FileReader();
+        rd.onload=()=>{ const s=String(rd.result||''); res(s.slice(s.indexOf(',')+1)); };
+        rd.onerror=rej; rd.readAsDataURL(f);
+      });
+      payload.push({name:f.name,data:b64});
+    }
+    const j = await kbPost('/api/kb/upload', { id, files: payload });
+    if (j && j.added && j.added.length) kbToast('已导入 '+j.added.length+' 个文件');
+  };
+  input.click();
+}
+
+function kbToast(text){
+  let n=document.getElementById('kbToast');
+  if(!n){ n=document.createElement('div'); n.id='kbToast'; n.className='kbtoast'; document.body.appendChild(n); }
+  n.textContent=text; n.style.opacity='1';
+  clearTimeout(n.__t);
+  n.__t=setTimeout(()=>{ n.style.opacity='0'; }, 2600);
+}
+
+function renderKb(){
+  const pane = $('pane-kb'); if(!pane) return;
+  pane.innerHTML='';
+  const data = (state && state.kb) || {};
+  const list = data.list || [];
+  const cfg = data.config || {};
+
+  if (kbMode !== 'list'){
+    const meta = list.find(m=>m.id===kbCurrentId);
+    if (!meta){ kbMode='list'; }
+    else return kbMode==='docs' ? renderKbDocs(pane, meta) : renderKbSearch(pane, meta);
+  }
+
+  // 全局设置
+  const top = document.createElement('div'); top.className='kbset';
+  top.innerHTML = '<label><input type="checkbox" id="kbAuto"> 自动检索</label>'+
+    '<label>每次 <input type="number" id="kbTopK" min="1" max="20" value="'+(Number(cfg.topK)||5)+'" style="width:44px"> 条</label>';
+  pane.appendChild(top);
+  const auto = top.querySelector('#kbAuto');
+  auto.checked = cfg.autoSearch !== false;
+  auto.onchange = ()=>saveKbCfg({autoSearch: auto.checked});
+  top.querySelector('#kbTopK').onchange = (e)=>saveKbCfg({topK: Number(e.target.value)||5});
+
+  const add = document.createElement('button');
+  add.className='primary'; add.textContent='＋ 新建知识库';
+  add.style.cssText='width:100%;margin:8px 0';
+  add.onclick = async ()=>{
+    const name = prompt('知识库名称（例如：产品手册 / 公司制度 / 项目资料）');
+    if (!name || !name.trim()) return;
+    await kbPost('/api/kb/create', { name: name.trim() });
+  };
+  pane.appendChild(add);
+
+  if (!list.length){
+    pane.insertAdjacentHTML('beforeend',
+      '<div class="d">还没有知识库。新建后导入文档（支持 txt / md / docx / pdf / 代码 / csv / html），提问时会自动检索相关片段作为参考资料。</div>');
+    return;
+  }
+
+  list.forEach(m=>{
+    const el = document.createElement('div'); el.className='item kbcard';
+    const st = m.docCount ? (m.docCount+' 个文档 · '+m.chunkCount+' 个片段 · '+fmtChars2(m.chars)) : '还没有导入文档';
+    el.innerHTML = '<div class="t"><span class="dot '+(m.enabled?'ok':'')+'"></span>'+esc(m.name)+
+      (m.enabled?'':' <span class="tag">已停用</span>')+'</div><div class="d">'+esc(st)+'</div>';
+
+    const acts = document.createElement('div'); acts.className='kbacts';
+    const bImp = document.createElement('button'); bImp.textContent='导入文件'; bImp.onclick=e=>{e.stopPropagation();kbImport(m.id);};
+    const bDoc = document.createElement('button'); bDoc.textContent='文档 '+m.docCount; bDoc.onclick=e=>{e.stopPropagation();kbMode='docs';kbCurrentId=m.id;renderKb();};
+    const bSch = document.createElement('button'); bSch.textContent='检索'; bSch.onclick=e=>{e.stopPropagation();kbMode='search';kbCurrentId=m.id;renderKb();};
+    const bTog = document.createElement('button'); bTog.textContent=m.enabled?'停用':'启用';
+    bTog.onclick=async e=>{e.stopPropagation(); await kbPost('/api/kb/toggle',{id:m.id,enabled:!m.enabled});};
+    acts.append(bImp,bDoc,bSch,bTog);
+
+    const more = document.createElement('div'); more.className='kbacts';
+    const bRen = document.createElement('button'); bRen.textContent='改名'; bRen.onclick=async e=>{
+      e.stopPropagation();
+      const n = prompt('新名称', m.name); if(!n||!n.trim()) return;
+      await kbPost('/api/kb/rename',{id:m.id,name:n.trim()});
+    };
+    const bDel = document.createElement('button'); bDel.textContent='删除'; bDel.onclick=async e=>{
+      e.stopPropagation();
+      if(!confirm('删除知识库「'+m.name+'」及其全部文档片段？此操作不可恢复。')) return;
+      await kbPost('/api/kb/remove',{id:m.id});
+    };
+    more.append(bRen,bDel);
+
+    el.append(acts, more);
+    pane.appendChild(el);
+  });
+}
+
+function renderKbDocs(pane, meta){
+  const back = document.createElement('button'); back.textContent='← 返回'; back.style.marginBottom='8px';
+  back.onclick=()=>{ kbMode='list'; kbCurrentId=null; renderKb(); };
+  pane.appendChild(back);
+
+  const h = document.createElement('div'); h.className='kbhead';
+  h.innerHTML='<b>'+esc(meta.name)+'</b><div class="d">'+meta.docCount+' 个文档 · '+meta.chunkCount+' 个片段 · '+fmtChars2(meta.chars)+'</div>';
+  pane.appendChild(h);
+
+  const imp = document.createElement('button'); imp.className='primary'; imp.textContent='＋ 导入文件';
+  imp.style.cssText='width:100%;margin:8px 0'; imp.onclick=()=>kbImport(meta.id);
+  pane.appendChild(imp);
+
+  fetch('/api/kb/docs?id='+encodeURIComponent(meta.id)).then(r=>r.json()).then(j=>{
+    const box = document.createElement('div'); box.id='kbDocList';
+    if (!j.ok || !(j.docs||[]).length){
+      box.innerHTML='<div class="d">还没有文档，点上面的「导入文件」加进来。</div>';
+      pane.appendChild(box); return;
+    }
+    (j.docs||[]).forEach(d=>{
+      const el=document.createElement('div'); el.className='item';
+      el.innerHTML='<div class="t" title="'+esc(d.name)+'">'+esc(d.name)+'</div>'+
+        '<div class="d">'+(d.error?'⚠ '+esc(d.error):(d.chunks+' 段 · '+fmtChars2(d.chars)))+' · '+fmtKB(d.size)+' · '+fmtTime(d.addedAt)+'</div>';
+      const del=document.createElement('div'); del.className='del'; del.textContent='×'; del.title='移除该文档';
+      del.onclick=async ()=>{
+        if(!confirm('从知识库移除「'+d.name+'」？')) return;
+        await kbPost('/api/kb/remove-doc',{id:meta.id,docId:d.id});
+        renderKb();
+      };
+      el.appendChild(del);
+      box.appendChild(el);
+    });
+    pane.appendChild(box);
+  }).catch(()=>{ pane.insertAdjacentHTML('beforeend','<div class="d">文档列表加载失败</div>'); });
+}
+
+function renderKbSearch(pane, meta){
+  const back = document.createElement('button'); back.textContent='← 返回'; back.style.marginBottom='8px';
+  back.onclick=()=>{ kbMode='list'; kbCurrentId=null; renderKb(); };
+  pane.appendChild(back);
+
+  const row = document.createElement('div'); row.className='search-row';
+  row.innerHTML='<input type="text" id="kbQ" placeholder="输入问题，看看能检索到什么">';
+  const btn = document.createElement('button'); btn.textContent='检索';
+  row.appendChild(btn); pane.appendChild(row);
+
+  const out = document.createElement('div'); out.id='kbSearchOut'; pane.appendChild(out);
+
+  const run = async ()=>{
+    const q = $('kbQ').value.trim(); if(!q) return;
+    out.innerHTML='<div class="d">检索中…</div>';
+    const r = await fetch('/api/kb/search',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({q, ids:[meta.id], topK:8})});
+    const j = await r.json().catch(()=>({}));
+    if (!j.ok){ out.innerHTML='<div class="d">'+esc(j.error||'检索失败')+'</div>'; return; }
+    if (!(j.hits||[]).length){ out.innerHTML='<div class="d">没有命中。换个关键词试试（用资料里出现过的名词）。</div>'; return; }
+    out.innerHTML='';
+    const tip=document.createElement('div'); tip.className='d'; tip.textContent='命中 '+(j.hits.length)+' 条 · '+(j.ms||0)+'ms';
+    out.appendChild(tip);
+    j.hits.forEach((h,i)=>{
+      const el=document.createElement('div'); el.className='item';
+      el.innerHTML='<div class="t">[K'+(i+1)+'] '+esc(h.docName)+(h.heading?' · '+esc(h.heading):'')+
+        ' <span class="tag">'+Number(h.score).toFixed(2)+'</span></div><div class="d" style="white-space:pre-wrap">'+esc(h.snippet)+'</div>';
+      out.appendChild(el);
+    });
+  };
+  btn.onclick=run;
+  row.querySelector('input').onkeydown=e=>{ if(e.key==='Enter'){ e.preventDefault(); run(); } };
+}
+
+async function saveKbCfg(patch){
+  try{
+    await fetch('/api/config/kb',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)});
+  }catch{}
+  await loadState();
+}
+
+/** 消息里的知识库参考卡片 */
+function insertKbCards(bubble, hits){
+  if(!hits || !hits.length) return;
+  if(bubble.querySelector(':scope > .kbhit')) return;
+  const d=document.createElement('details'); d.className='kbhit';
+  d.innerHTML='<summary>📚 参考了 '+hits.length+' 条本地知识（点开看原文片段）</summary>';
+  const box=document.createElement('div');
+  hits.forEach((h,i)=>{
+    const row=document.createElement('div'); row.className='kbrow';
+    row.innerHTML='<div class="kh">[K'+(i+1)+'] '+esc(h.docName)+
+      (h.heading?' · '+esc(h.heading):'')+'<span class="ks">'+(Number(h.score)||0).toFixed(2)+'</span></div>'+
+      '<div class="kx">'+esc(h.snippet||'')+'</div>';
+    box.appendChild(row);
+  });
+  d.appendChild(box);
+  const t = bubble.querySelector(':scope > .mtext');
+  if (t) t.after(d); else bubble.insertBefore(d, bubble.firstChild);
+}
+
 function renderSettings(){
   const pane = $('pane-settings');
   pane.innerHTML = '';
@@ -1804,7 +2068,7 @@ async function loadState(){
   if(state.active) ps.value = state.active.provider;
   else if (keep) ps.value = keep;
   fillModels();
-  renderModels(); renderMcp(); renderSkills(); renderSettings();
+  renderModels(); renderMcp(); renderSkills(); renderKb(); renderSettings();
 }
 
 /* ---------- 跨对话引用 ---------- */
@@ -2006,6 +2270,8 @@ async function send(){
           myBubble.querySelectorAll('.refcard').forEach(x=>x.remove());
           insertRefCards(myBubble, ev.refs||[]);
           myBubble.dataset.refs=JSON.stringify(ev.refs||[]);
+        } else if(ev.type==='kb'){
+          insertKbCards(ub, ev.hits||[]);
         } else if(ev.type==='compress'){
           const i = ev.info || {};
           if(i.status==='start') setCompNote('🗜 正在压缩早期上下文（'+Number(i.removed||0)+' 条）…', false);

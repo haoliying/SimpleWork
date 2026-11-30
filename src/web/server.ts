@@ -12,6 +12,8 @@ import { sanitizeHistory } from '../core/history.js';
 import type { Conversation, ConvToolCall, ConvRef } from '../core/conversations.js';
 import { INSTALL_DIR, ensureDir, globalDir, skillInstallDir } from '../core/paths.js';
 import { writeEnvVar } from '../core/env.js';
+import { kbStoreFor, buildKbContext } from '../core/kb/store.js';
+import type { KbHit } from '../core/kb/types.js';
 import type { Agent } from '../core/agent.js';
 
 export interface WebServerOptions {
@@ -63,6 +65,25 @@ function readBody(req: http.IncomingMessage): Promise<string> {
     let data = '';
     req.on('data', (c) => (data += c));
     req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
+}
+
+/** 带大小上限的读体（导入文档时用，避免一次性吃进超大请求） */
+function readBodyLimited(req: http.IncomingMessage, maxBytes: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > maxBytes) {
+        reject(new Error(`请求体超过 ${Math.round(maxBytes / 1024 / 1024)}MB 上限`));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
 }
@@ -211,6 +232,20 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
             description: s.description,
             scope: s.scope,
           })),
+          kb: {
+            list: kbStoreFor(cwd).list().map((m) => ({
+              id: m.id,
+              name: m.name,
+              description: m.description,
+              enabled: m.enabled,
+              docCount: m.docCount,
+              chunkCount: m.chunkCount,
+              chars: m.chars,
+              updatedAt: m.updatedAt,
+            })),
+            stats: kbStoreFor(cwd).stats(),
+            config: store.app.kb,
+          },
           config: store.app,
         });
         return;
@@ -365,10 +400,40 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
           ? convStore.resolveRefs(refRequests)
           : [];
         const contextBlock = refsToContext(refs);
-        const prompt = contextBlock ? `${message}\n\n${contextBlock}` : message;
+
+        // 本地知识库：按当前提问自动检索（可在「📚 知识库」面板关闭），命中片段作为参考资料随提问注入
+        let kbHits: KbHit[] = [];
+        let kbError = '';
+        const kbCfg = store.app.kb;
+        if (kbCfg?.enabled !== false && kbCfg?.autoSearch !== false) {
+          try {
+            kbHits = kbStoreFor(cwd).search(message, {
+              topK: kbCfg?.topK ?? 5,
+              maxChars: kbCfg?.maxChars ?? 4000,
+            });
+          } catch (e) {
+            kbError = `知识库检索失败：${(e as Error).message}`;
+          }
+        }
+        const kbBlock = buildKbContext(kbHits, kbCfg?.maxChars ?? 4000);
+        const prompt = [message, contextBlock, kbBlock].filter(Boolean).join('\n\n');
 
         if (conv.messages.length === 0 && !conv.titleLocked) conv.title = autoTitle(message);
-        conv.messages.push({ role: 'user', text: message, ts: Date.now(), refs: refs.length ? refs : undefined });
+        conv.messages.push({
+          role: 'user',
+          text: message,
+          ts: Date.now(),
+          refs: refs.length ? refs : undefined,
+          kb: kbHits.length ? kbHits.map((h) => ({
+            kbId: h.kbId,
+            kbName: h.kbName,
+            docName: h.docName,
+            heading: h.heading,
+            ordinal: h.ordinal,
+            score: h.score,
+            snippet: h.snippet,
+          })) : undefined,
+        });
         convStore.save(conv); // 先落盘：即使中途崩溃也不丢用户输入
 
         res.writeHead(200, {
@@ -379,6 +444,21 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
         });
         send(res, { type: 'conversation', id: conv.id, title: conv.title });
         if (refs.length) send(res, { type: 'refs', refs });
+        if (kbHits.length) {
+          send(res, {
+            type: 'kb',
+            hits: kbHits.map((h) => ({
+              kbId: h.kbId,
+              kbName: h.kbName,
+              docName: h.docName,
+              heading: h.heading,
+              ordinal: h.ordinal,
+              score: h.score,
+              snippet: h.snippet,
+            })),
+          });
+        }
+        if (kbError) send(res, { type: 'error', message: kbError });
 
         // 前端关掉页面 / 点停止 → 中止本轮，并把已有内容存下来
         const ac = new AbortController();
@@ -833,6 +913,146 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
         } catch (e) {
           return json(res, { error: (e as Error).message }, 400);
         }
+      }
+
+      if (req.method === 'POST' && route === '/api/reload') {
+        store.reload();
+        skills.reload();
+        return json(res, { ok: true });
+      }
+
+      // ---------- 本地知识库 ----------
+      const kb = kbStoreFor(cwd);
+
+      if (req.method === 'POST' && route === '/api/kb/create') {
+        const { name, description } = JSON.parse((await readBody(req)) || '{}') as {
+          name?: string;
+          description?: string;
+        };
+        const meta = kb.create(name ?? '', description ?? '');
+        return json(res, { ok: true, kb: meta });
+      }
+
+      if (req.method === 'POST' && route === '/api/kb/rename') {
+        const { id, name } = JSON.parse((await readBody(req)) || '{}') as { id?: string; name?: string };
+        if (!id) return json(res, { error: '缺少 id' }, 400);
+        return json(res, { ok: true, kb: kb.rename(id, name ?? '') });
+      }
+
+      if (req.method === 'POST' && route === '/api/kb/remove') {
+        const { id } = JSON.parse((await readBody(req)) || '{}') as { id?: string };
+        if (!id) return json(res, { error: '缺少 id' }, 400);
+        const ok = kb.remove(id);
+        return json(res, { ok });
+      }
+
+      if (req.method === 'POST' && route === '/api/kb/toggle') {
+        const { id, enabled } = JSON.parse((await readBody(req)) || '{}') as {
+          id?: string;
+          enabled?: boolean;
+        };
+        if (!id) return json(res, { error: '缺少 id' }, 400);
+        return json(res, { ok: true, kb: kb.setEnabled(id, enabled !== false) });
+      }
+
+      // 桌面版：直接导入本机路径（不经过浏览器上传，大文件也快）
+      if (req.method === 'POST' && route === '/api/kb/add-path') {
+        const { id, paths } = JSON.parse((await readBody(req)) || '{}') as {
+          id?: string;
+          paths?: string[];
+        };
+        if (!id) return json(res, { error: '缺少 id' }, 400);
+        if (!Array.isArray(paths) || !paths.length) return json(res, { error: '没有选择文件' }, 400);
+        const added: { name: string; chunks: number }[] = [];
+        const failed: { name: string; error: string }[] = [];
+        for (const p of paths.slice(0, 200)) {
+          try {
+            const r = await kb.addPath(id, p);
+            added.push({ name: r.doc.name, chunks: r.chunks });
+          } catch (e) {
+            failed.push({ name: path.basename(String(p)), error: (e as Error).message });
+          }
+        }
+        return json(res, { ok: true, added, failed, docs: kb.docs(id), meta: kb.get(id) });
+      }
+
+      // 网页版：base64 上传
+      if (req.method === 'POST' && route === '/api/kb/upload') {
+        let raw = '';
+        try {
+          raw = await readBodyLimited(req, 140 * 1024 * 1024);
+        } catch (e) {
+          return json(res, { error: (e as Error).message }, 413);
+        }
+        const { id, files } = JSON.parse(raw || '{}') as {
+          id?: string;
+          files?: { name?: string; data?: string }[];
+        };
+        if (!id) return json(res, { error: '缺少 id' }, 400);
+        if (!Array.isArray(files) || !files.length) return json(res, { error: '没有选择文件' }, 400);
+        const added: { name: string; chunks: number }[] = [];
+        const failed: { name: string; error: string }[] = [];
+        for (const f of files.slice(0, 50)) {
+          const name = String(f.name ?? 'untitled');
+          try {
+            const b64 = String(f.data ?? '').replace(/^data:[^,]*,/, '');
+            const buf = Buffer.from(b64, 'base64');
+            const r = await kb.addBuffer(id, name, buf);
+            added.push({ name: r.doc.name, chunks: r.chunks });
+          } catch (e) {
+            failed.push({ name, error: (e as Error).message });
+          }
+        }
+        return json(res, { ok: true, added, failed, docs: kb.docs(id), meta: kb.get(id) });
+      }
+
+      if (req.method === 'GET' && route === '/api/kb/docs') {
+        const id = (url.searchParams.get('id') ?? '').trim();
+        if (!id) return json(res, { error: '缺少 id' }, 400);
+        const meta = kb.get(id);
+        if (!meta) return json(res, { error: '知识库不存在' }, 404);
+        return json(res, { ok: true, kb: meta, docs: kb.docs(id) });
+      }
+
+      if (req.method === 'POST' && route === '/api/kb/remove-doc') {
+        const { id, docId } = JSON.parse((await readBody(req)) || '{}') as {
+          id?: string;
+          docId?: string;
+        };
+        if (!id || !docId) return json(res, { error: '缺少 id 或 docId' }, 400);
+        const meta = kb.removeDoc(id, docId);
+        return json(res, { ok: true, meta, docs: kb.docs(id) });
+      }
+
+      if (req.method === 'POST' && route === '/api/kb/search') {
+        const { q, ids, topK } = JSON.parse((await readBody(req)) || '{}') as {
+          q?: string;
+          ids?: string[];
+          topK?: number;
+        };
+        const query = String(q ?? '').trim();
+        if (!query) return json(res, { error: '缺少检索词' }, 400);
+        const t0 = Date.now();
+        const hits = kb.search(query, {
+          ids: Array.isArray(ids) && ids.length ? ids : undefined,
+          topK: Math.max(1, Math.min(20, Number(topK) || 8)),
+          maxChars: 12000,
+        });
+        return json(res, { ok: true, ms: Date.now() - t0, hits });
+      }
+
+      if (req.method === 'POST' && route === '/api/config/kb') {
+        const body = JSON.parse((await readBody(req)) || '{}') as Record<string, unknown>;
+        const next = { ...store.app };
+        next.kb = {
+          ...store.app.kb,
+          ...(body.enabled != null ? { enabled: Boolean(body.enabled) } : {}),
+          ...(body.autoSearch != null ? { autoSearch: Boolean(body.autoSearch) } : {}),
+          ...(body.topK != null ? { topK: Math.max(1, Math.min(20, Number(body.topK) || 5)) } : {}),
+          ...(body.maxChars != null ? { maxChars: Math.max(500, Math.min(20000, Number(body.maxChars) || 4000)) } : {}),
+        };
+        store.saveApp(next);
+        return json(res, { ok: true, kb: store.app.kb });
       }
 
       if (req.method === 'POST' && route === '/api/reload') {

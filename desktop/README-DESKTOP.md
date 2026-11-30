@@ -21,7 +21,7 @@ portable 版 = 免安装：双击即运行，可放 U 盘或任意目录。首�
 
    ```
    config.json / models.json / mcp.json / skills.json / .env
-   skills/  conversations/  workspace/
+   skills/  conversations/  kb/  workspace/
    desktop.json（状态）  desktop.log（日志）
    ```
 
@@ -63,6 +63,7 @@ portable 版 = 免安装：双击即运行，可放 U 盘或任意目录。首�
 | 配置覆盖 | `<exe目录>\{config,models,mcp,skills}.json` |
 | 已安装 Skill | `<exe目录>\skills\` |
 | 历史对话与上下文 | `<exe目录>\conversations\` |
+| 本地知识库（文档/切片索引） | `<exe目录>\kb\` |
 | 工作区文件 | `<exe目录>\workspace\`（可在工具菜单更换） |
 | 运行日志 | `<exe目录>\desktop.log` |
 

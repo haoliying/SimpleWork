@@ -5,6 +5,7 @@ import type { ConfigStore } from './config.js';
 import type { SkillRegistry } from './skills/loader.js';
 import type { ToolSchema } from './llm/types.js';
 import { formatSummarySection } from './context.js';
+import { kbStoreFor } from './kb/store.js';
 
 export interface PromptContext {
   cwd: string;
@@ -70,6 +71,28 @@ export function buildSystemPrompt(ctx: PromptContext): string {
       if (mem) parts.push(`## 项目记忆（${app.memory.dir}/${app.memory.injectFile}）`, mem, ``);
     } catch {
       /* ignore */
+    }
+  }
+
+  // 本地知识库目录（让模型知道有哪些内部资料可以查）
+  if (app.kb?.enabled !== false) {
+    try {
+      const kbs = kbStoreFor(cwd).list();
+      if (kbs.length) {
+        parts.push(
+          `## 本地知识库（${kbs.length} 个）`,
+          kbs
+            .map(
+              (m) =>
+                `- ${m.name}：${m.docCount} 个文档 / ${m.chunkCount} 个片段${m.enabled === false ? '（已停用）' : ''}`,
+            )
+            .join('\n'),
+          `问题涉及这些资料时，先用 kb_search 检索（可换几组关键词多搜几次），再依据返回片段回答，并用 [K1]、[K2] 标注出处。检索不到就直说没有资料，不要编造。`,
+          ``,
+        );
+      }
+    } catch {
+      /* 知识库读取失败不影响对话 */
     }
   }
 

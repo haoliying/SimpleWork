@@ -29,6 +29,17 @@ export interface ConvRef {
   text: string;
 }
 
+/** 本轮回答参考过的本地知识库片段（仅用于界面回看） */
+export interface ConvKbRef {
+  kbId: string;
+  kbName: string;
+  docName: string;
+  heading?: string;
+  ordinal: number;
+  score: number;
+  snippet: string;
+}
+
 /** 界面展示用的一条消息 */
 export interface ConvMessage {
   role: 'user' | 'assistant';
@@ -40,6 +51,8 @@ export interface ConvMessage {
   model?: string;
   /** 本条用户输入所引用的其他对话内容（仅用户消息使用） */
   refs?: ConvRef[];
+  /** 本条提问自动检索到的知识库片段 */
+  kb?: ConvKbRef[];
 }
 
 export interface Conversation {
@@ -102,6 +115,7 @@ export class ConversationStore {
   }
 
   private write(file: string, data: unknown): void {
+    ensureDir(this.dir); // 目录被清理/搬走后仍能写回
     const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
     fs.renameSync(tmp, file);

@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('simpleworkDesktop', {
   info: () => ipcRenderer.invoke('sw:info'),
   openPath: (kind, extra) => ipcRenderer.invoke('sw:open-path', kind, extra),
   pickWorkspace: () => ipcRenderer.invoke('sw:pick-workspace'),
+  pickFiles: () => ipcRenderer.invoke('sw:pick-files'),
   restart: () => ipcRenderer.invoke('sw:restart'),
   onNewSession: (cb) => {
     const listener = () => cb();

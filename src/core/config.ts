@@ -112,6 +112,24 @@ export const DEFAULT_CONTEXT_COMPRESSION: ContextCompressionConfig = {
   minOldMessages: 6,
 };
 
+export interface KbConfig {
+  /** 知识库总开关：关闭后既不自动检索、也不给模型提供检索工具 */
+  enabled: boolean;
+  /** 每次提问自动检索并注入参考资料 */
+  autoSearch: boolean;
+  /** 每次注入的片段数上限 */
+  topK: number;
+  /** 注入参考资料的总字符上限 */
+  maxChars: number;
+}
+
+export const DEFAULT_KB: KbConfig = {
+  enabled: true,
+  autoSearch: true,
+  topK: 5,
+  maxChars: 4000,
+};
+
 export interface AppConfig {
   version: number;
   agent: {
@@ -123,6 +141,7 @@ export interface AppConfig {
     autoApprove: string[];
     contextCompression: ContextCompressionConfig;
   };
+  kb: KbConfig;
   tools: {
     mcpEnabled: boolean;
     mcpToolNamePrefix: string;
@@ -361,6 +380,7 @@ export class ConfigStore {
           ...(this._app.agent?.contextCompression ?? {}),
         },
       };
+      this._app.kb = { ...DEFAULT_KB, ...(this._app.kb ?? {}) };
     }
     return this._app;
   }

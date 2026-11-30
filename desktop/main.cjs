@@ -546,6 +546,20 @@ ipcMain.handle('sw:pick-workspace', async () => {
   return r.filePaths[0];
 });
 
+/** 选文件导入知识库：只返回路径，读取与解析都在本机后端做 */
+ipcMain.handle('sw:pick-files', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: '选择要导入知识库的文件',
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      { name: '常用文档', extensions: ['txt', 'md', 'markdown', 'docx', 'pdf', 'csv', 'json', 'html', 'htm', 'log'] },
+      { name: '全部文件', extensions: ['*'] },
+    ],
+  });
+  if (r.canceled) return [];
+  return r.filePaths || [];
+});
+
 ipcMain.handle('sw:restart', () => {
   app.relaunch();
   app.exit(0);
