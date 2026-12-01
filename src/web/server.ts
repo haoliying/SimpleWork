@@ -13,6 +13,7 @@ import type { Conversation, ConvToolCall, ConvRef } from '../core/conversations.
 import { INSTALL_DIR, ensureDir, globalDir, skillInstallDir } from '../core/paths.js';
 import { writeEnvVar } from '../core/env.js';
 import { kbStoreFor, buildKbContext } from '../core/kb/store.js';
+import { setOcrOptions } from '../core/kb/ocr.js';
 import type { KbHit } from '../core/kb/types.js';
 import type { Agent } from '../core/agent.js';
 
@@ -923,6 +924,7 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
 
       // ---------- 本地知识库 ----------
       const kb = kbStoreFor(cwd);
+      setOcrOptions(store.app.kb?.ocr);
 
       if (req.method === 'POST' && route === '/api/kb/create') {
         const { name, description } = JSON.parse((await readBody(req)) || '{}') as {
@@ -1050,8 +1052,18 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
           ...(body.autoSearch != null ? { autoSearch: Boolean(body.autoSearch) } : {}),
           ...(body.topK != null ? { topK: Math.max(1, Math.min(20, Number(body.topK) || 5)) } : {}),
           ...(body.maxChars != null ? { maxChars: Math.max(500, Math.min(20000, Number(body.maxChars) || 4000)) } : {}),
+          ...(body.ocr != null ? {
+            ocr: (() => {
+              const o = body.ocr as { enabled?: boolean; maxPages?: number };
+              return {
+                enabled: o.enabled !== false,
+                maxPages: Math.max(1, Math.min(500, Number(o.maxPages) || 20)),
+              };
+            })(),
+          } : {}),
         };
         store.saveApp(next);
+        setOcrOptions(store.app.kb?.ocr);
         return json(res, { ok: true, kb: store.app.kb });
       }
 

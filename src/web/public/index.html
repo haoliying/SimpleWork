@@ -1661,8 +1661,10 @@ async function kbImport(id){
   if (DESK && DESK.pickFiles){
     const paths = await DESK.pickFiles();
     if (!paths || !paths.length) return;
+    kbToast('正在导入并识别（扫描件 OCR 可能需要几十秒）…');
     const j = await kbPost('/api/kb/add-path', { id, paths });
     if (j && j.added && j.added.length) kbToast('已导入 '+j.added.length+' 个文件');
+    else kbToast(j?.error ? ('导入失败：'+j.error) : '导入完成（未识别到有效文本）');
     return;
   }
   const input = document.createElement('input');
@@ -1716,6 +1718,18 @@ function renderKb(){
   auto.onchange = ()=>saveKbCfg({autoSearch: auto.checked});
   top.querySelector('#kbTopK').onchange = (e)=>saveKbCfg({topK: Number(e.target.value)||5});
 
+  const ocr = (data.stats || {}).ocr || {};
+  const ocrRow = document.createElement('div'); ocrRow.className='kbset'; ocrRow.style.marginBottom='4px';
+  ocrRow.innerHTML = '<span class="dot '+(ocr.ok?'ok':'err')+'"></span>'+
+    '<span title="'+esc(ocr.reason||'中文语言包已内置，扫描件 PDF 和图片可离线识别')+'">OCR '+(ocr.ok?'可用':'不可用')+'</span>'+
+    '<label><input type="checkbox" id="kbOcrOn"> 识别扫描件</label>'+
+    '<label>≤<input type="number" id="kbOcrPages" min="1" max="500" value="'+(Number(cfg.ocr?.maxPages)||20)+'" style="width:36px">页</label>';
+  pane.appendChild(ocrRow);
+  const ocrOn = ocrRow.querySelector('#kbOcrOn');
+  ocrOn.checked = cfg.ocr?.enabled !== false;
+  ocrOn.onchange = ()=>saveKbCfg({ocr:{enabled:ocrOn.checked, maxPages:Number(ocrRow.querySelector('#kbOcrPages').value)||20}});
+  ocrRow.querySelector('#kbOcrPages').onchange = (e)=>saveKbCfg({ocr:{enabled:ocrOn.checked, maxPages:Number(e.target.value)||20}});
+
   const add = document.createElement('button');
   add.className='primary'; add.textContent='＋ 新建知识库';
   add.style.cssText='width:100%;margin:8px 0';
@@ -1728,7 +1742,7 @@ function renderKb(){
 
   if (!list.length){
     pane.insertAdjacentHTML('beforeend',
-      '<div class="d">还没有知识库。新建后导入文档（支持 txt / md / docx / pdf / 代码 / csv / html），提问时会自动检索相关片段作为参考资料。</div>');
+      '<div class="d">还没有知识库。新建后导入文档（支持 txt / md / docx / pdf / 代码 / csv / html，扫描件 PDF 与图片自动 OCR），提问时会自动检索相关片段作为参考资料。</div>');
     return;
   }
 

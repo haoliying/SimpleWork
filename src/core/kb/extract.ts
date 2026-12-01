@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
+import { ocrImage, ocrPdf, ocrOptions, ocrSupported } from './ocr.js';
 
 const require = createRequire(import.meta.url);
 
@@ -143,11 +144,33 @@ export function pdfSupported(): boolean {
   return loadPdfParse() !== null;
 }
 
+/** 图片：直接 OCR */
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.webp']);
+
 async function extractPdf(buf: Buffer): Promise<string> {
   const parse = loadPdfParse();
   if (!parse) throw new Error('未安装 PDF 解析组件（pdf-parse），该文件未导入');
-  const r = await parse(buf, { max: 0 });
-  return String(r?.text ?? '');
+  let text = '';
+  try {
+    const r = await parse(buf, { max: 0 });
+    text = String(r?.text ?? '');
+  } catch (e) {
+    text = '';
+    if (!ocrOptions().enabled) throw e;
+  }
+  // 有文本层就用文本层（快且准）；扫描件/文本极少时走本地 OCR
+  if (text.trim().length >= 30) return text;
+  if (!ocrOptions().enabled) return text;
+  const st = ocrSupported();
+  if (!st.ok) return text;
+  try {
+    const ocrText = await ocrPdf(buf);
+    return ocrText.trim() ? ocrText : text;
+  } catch (e) {
+    // OCR 失败时仍保留原文本层（可能只是个别页图像损坏）
+    if (!text.trim()) throw new Error(`扫描件 OCR 失败：${(e as Error).message}`);
+    return text;
+  }
 }
 
 /** ---------- html：去标签保留可读文本 ---------- */
@@ -172,7 +195,7 @@ function extractHtml(html: string): string {
 export interface ExtractResult {
   text: string;
   ext: string;
-  kind: 'text' | 'html' | 'docx' | 'pdf';
+  kind: 'text' | 'html' | 'docx' | 'pdf' | 'image';
 }
 
 /** 从本地文件抽取纯文本 */
@@ -189,6 +212,12 @@ export async function extractBuffer(buf: Buffer, extOrName: string): Promise<Ext
   }
   if (ext === '.pdf') {
     return { text: await extractPdf(buf), ext, kind: 'pdf' };
+  }
+  if (IMAGE_EXTS.has(ext)) {
+    if (!ocrOptions().enabled) throw new Error('图片 OCR 已在知识库设置中关闭');
+    const st = ocrSupported();
+    if (!st.ok) throw new Error(`图片 OCR 不可用：${st.reason}`);
+    return { text: await ocrImage(buf), ext, kind: 'image' };
   }
   const raw = decodeText(buf);
   if (ext === '.html' || ext === '.htm' || ext === '.htmx') {

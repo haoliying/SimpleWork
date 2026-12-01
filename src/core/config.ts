@@ -121,6 +121,12 @@ export interface KbConfig {
   topK: number;
   /** 注入参考资料的总字符上限 */
   maxChars: number;
+  /** 扫描件 PDF / 图片的本地 OCR 设置 */
+  ocr: {
+    enabled: boolean;
+    /** 单个扫描 PDF 最多识别前 N 页，避免大文件卡住导入 */
+    maxPages: number;
+  };
 }
 
 export const DEFAULT_KB: KbConfig = {
@@ -128,6 +134,7 @@ export const DEFAULT_KB: KbConfig = {
   autoSearch: true,
   topK: 5,
   maxChars: 4000,
+  ocr: { enabled: true, maxPages: 20 },
 };
 
 export interface AppConfig {
@@ -380,7 +387,11 @@ export class ConfigStore {
           ...(this._app.agent?.contextCompression ?? {}),
         },
       };
-      this._app.kb = { ...DEFAULT_KB, ...(this._app.kb ?? {}) };
+      this._app.kb = {
+        ...DEFAULT_KB,
+        ...(this._app.kb ?? {}),
+        ocr: { ...DEFAULT_KB.ocr, ...(this._app.kb?.ocr ?? {}) },
+      };
     }
     return this._app;
   }

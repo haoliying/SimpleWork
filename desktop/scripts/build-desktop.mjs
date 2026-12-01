@@ -44,6 +44,10 @@ fs.cpSync(path.join(root, 'dist'), path.join(app, 'dist'), { recursive: true });
 // 出厂预置配置与内置 Skill
 fs.cpSync(path.join(root, 'config'), path.join(app, 'config'), { recursive: true });
 fs.cpSync(path.join(root, 'skills'), path.join(app, 'skills'), { recursive: true });
+// OCR 中文语言包（打包时 asarUnpack 到真实目录）
+if (fs.existsSync(path.join(root, 'assets'))) {
+  fs.cpSync(path.join(root, 'assets'), path.join(app, 'assets'), { recursive: true });
+}
 // 载荷按 ESM 解析（desktop/package.json 无 type 字段）
 fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ type: 'module' }, null, 2));
 

@@ -16,6 +16,8 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",
     "pdf-parse": "^1.1.1",
+    "pdfjs-dist": "^6.5.438",
+    "tesseract.js": "^7.0.0",
     "undici": "^8.12.2"
   },
   "devDependencies": {
@@ -49,7 +51,12 @@
       "loadBrowserProcessSpecificV8Snapshot": false,
       "grantFileProtocolExtraPrivileges": false
     },
-    "asarUnpack": [],
+    "asarUnpack": [
+      "node_modules/tesseract.js-core/**/*",
+      "node_modules/pdfjs-dist/legacy/build/**/*",
+      "node_modules/pdfjs-dist/cmaps/**/*",
+      "payload/assets/tessdata/**/*"
+    ],
     "win": {
       "target": [
         {

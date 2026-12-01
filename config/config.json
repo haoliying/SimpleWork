@@ -21,7 +21,11 @@
     "enabled": true,
     "autoSearch": true,
     "topK": 5,
-    "maxChars": 4000
+    "maxChars": 4000,
+    "ocr": {
+      "enabled": true,
+      "maxPages": 20
+    }
   },
   "tools": {
     "mcpEnabled": true,

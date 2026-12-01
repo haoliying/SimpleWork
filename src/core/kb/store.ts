@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { globalDir, projectDir } from '../paths.js';
 import { extractBuffer, extractFile, pdfSupported } from './extract.js';
+import { ocrSupported } from './ocr.js';
 import { splitChunks } from './chunk.js';
 import { buildIndex, makeSnippet, searchIndex } from './search.js';
 import type { KbIndex } from './search.js';
@@ -384,11 +385,12 @@ export class KbStore {
     return picked;
   }
 
-  stats(): { dir: string; pdf: boolean; totalDocs: number; totalChunks: number; enabled: number } {
+  stats(): { dir: string; pdf: boolean; ocr: { ok: boolean; reason?: string }; totalDocs: number; totalChunks: number; enabled: number } {
     const list = this.list();
     return {
       dir: this.dir,
       pdf: pdfSupported(),
+      ocr: ocrSupported(),
       totalDocs: list.reduce((a, m) => a + (m.docCount || 0), 0),
       totalChunks: list.reduce((a, m) => a + (m.chunkCount || 0), 0),
       enabled: list.filter((m) => m.enabled).length,
