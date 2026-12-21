@@ -560,6 +560,46 @@ ipcMain.handle('sw:pick-files', async () => {
   return r.filePaths || [];
 });
 
+/** 导出任务包：弹保存对话框，把 JSON 文本写到用户选的位置 */
+ipcMain.handle('sw:save-file', async (_e, suggestedName, content) => {
+  const r = await dialog.showSaveDialog(win, {
+    title: '导出任务包',
+    defaultPath: path.join(currentWorkspace(), String(suggestedName || 'tasks.json')),
+    filters: [
+      { name: 'SimpleWork 任务包', extensions: ['json'] },
+      { name: '全部文件', extensions: ['*'] },
+    ],
+  });
+  if (r.canceled || !r.filePath) return null;
+  try {
+    fs.writeFileSync(r.filePath, String(content ?? ''), 'utf8');
+    return r.filePath;
+  } catch (err) {
+    log(`导出任务包失败：${err.message}`);
+    return null;
+  }
+});
+
+/** 导入任务包：弹打开文件对话框，返回 JSON 文本（读取在本机做） */
+ipcMain.handle('sw:pick-import', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: '选择 SimpleWork 任务包',
+    defaultPath: currentWorkspace(),
+    properties: ['openFile'],
+    filters: [
+      { name: 'SimpleWork 任务包', extensions: ['json'] },
+      { name: '全部文件', extensions: ['*'] },
+    ],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  try {
+    return fs.readFileSync(r.filePaths[0], 'utf8');
+  } catch (err) {
+    log(`读取任务包失败：${err.message}`);
+    return null;
+  }
+});
+
 ipcMain.handle('sw:restart', () => {
   app.relaunch();
   app.exit(0);

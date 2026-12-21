@@ -265,6 +265,101 @@ export class ConversationStore {
     }
     return hits.sort((a, b) => b.updatedAt - a.updatedAt);
   }
+  /** 导出任务包：ids 不传则导出全部；每个会话含完整上下文、摘要、引用与知识库记录 */
+  exportBundle(ids?: string[]): ConversationBundle {
+    const all = this.list().map((c) => c.id);
+    const wanted = ids?.length ? ids.filter((id) => all.includes(id)) : all;
+    const conversations = wanted.map((id) => this.get(id)).filter((c): c is Conversation => Boolean(c));
+    return {
+      format: BUNDLE_FORMAT,
+      version: BUNDLE_VERSION,
+      exportedAt: Date.now(),
+      app: 'SimpleWork',
+      count: conversations.length,
+      conversations,
+    };
+  }
+
+  /**
+   * 导入任务包。conflict:
+   * - new（默认）：同 ID 另存为新 ID，并把这个旧 ID 在包内的引用一起改到新 ID
+   * - overwrite：同 ID 用包里的版本覆盖
+   * - skip：同 ID 跳过
+   */
+  importBundle(raw: unknown, conflict: ImportConflict = 'new'): ImportResult {
+    const result: ImportResult = {
+      ok: false, total: 0, imported: 0, overwritten: 0, skipped: 0, failed: 0, idMap: {},
+    };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      result.failed = 1;
+      return result;
+    }
+    const pkg = raw as Record<string, unknown>;
+    if (pkg.format !== BUNDLE_FORMAT) return result;
+    const version = Number(pkg.version) || 0;
+    if (version < 1 || version > BUNDLE_VERSION) return result;
+    if (!Array.isArray(pkg.conversations)) return result;
+
+    const normalized = pkg.conversations.map(normalizeConv).filter((c): c is Conversation => Boolean(c));
+    result.total = pkg.conversations.length;
+    if (!normalized.length) {
+      result.failed = pkg.conversations.length;
+      return result;
+    }
+
+    // 第一遍：决定每个旧 ID 的最终落盘 ID
+    const existing = new Set(this.list().map((c) => c.id));
+    const planned: { conv: Conversation; targetId: string; overwrite: boolean }[] = [];
+    for (const conv of normalized) {
+      let targetId = conv.id;
+      let overwrite = false;
+      if (existing.has(conv.id)) {
+        if (conflict === 'skip') {
+          result.skipped++;
+          continue;
+        }
+        if (conflict === 'overwrite') {
+          overwrite = true;
+        } else {
+          targetId = newId();
+          while (existing.has(targetId)) targetId = newId();
+        }
+      }
+      existing.add(targetId);
+      result.idMap[conv.id] = targetId;
+      planned.push({ conv, targetId, overwrite });
+    }
+
+    // 第二遍：把包内被改了 ID 的会话，其引用里的 conversationId 一并改成新 ID
+    const remap = result.idMap;
+    for (const { conv, targetId } of planned) {
+      conv.id = targetId;
+      conv.updatedAt = Date.now();
+      for (const m of conv.messages) {
+        if (!m.refs) continue;
+        for (const ref of m.refs) {
+          if (remap[ref.conversationId]) ref.conversationId = remap[ref.conversationId];
+        }
+      }
+    }
+
+    const restored: string[] = [];
+    for (const { conv, targetId, overwrite } of planned) {
+      try {
+        // 清理目标 ID 的旧墓碑，避免换机后又被迁移逻辑当成"已删除"
+        clearTombstones(path.dirname(this.dir), [targetId]);
+        this.write(this.file(targetId), conv);
+        restored.push(targetId);
+        if (overwrite) result.overwritten++;
+        else result.imported++;
+      } catch {
+        result.failed++;
+      }
+    }
+    result.ok = restored.length > 0;
+    return result;
+  }
+
   /**
    * 二次解析引用请求：只接受 conversationId + 位置，内容一律从磁盘重新读取，
    * 不信任客户端传来的 text（防止伪造 / 保证引用与源会话一致）。
@@ -362,6 +457,132 @@ export interface SearchHit {
     truncatedStart: boolean;
     truncatedEnd: boolean;
   }[];
+}
+
+/** ---------- 会话导出 / 导入 ---------- */
+
+export const BUNDLE_FORMAT = 'simplework-conversations';
+export const BUNDLE_VERSION = 1;
+
+/** 一台机器导出的任务包：完整 Conversation，换机导入即恢复 */
+export interface ConversationBundle {
+  format: typeof BUNDLE_FORMAT;
+  version: number;
+  exportedAt: number;
+  app: string;
+  count: number;
+  conversations: Conversation[];
+}
+
+/** 导入时的同名 ID 处理策略 */
+export type ImportConflict = 'new' | 'overwrite' | 'skip';
+
+export interface ImportResult {
+  ok: boolean;
+  total: number;
+  imported: number;
+  overwritten: number;
+  skipped: number;
+  failed: number;
+  /** 旧 ID → 实际落盘 ID（冲突另存时用于跨对话引用重映射） */
+  idMap: Record<string, string>;
+}
+
+const ID_RE = /^[A-Za-z0-9_-]+$/;
+
+/** 只保留已知字段，避免导入包里塞进任意结构 */
+function normalizeConv(raw: unknown): Conversation | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const id = String(r.id ?? '').trim();
+  if (!ID_RE.test(id)) return null;
+  const messages: ConvMessage[] = Array.isArray(r.messages)
+    ? r.messages.filter((m): m is Record<string, unknown> => Boolean(m) && typeof m === 'object')
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string')
+      .map((m) => {
+        const out: ConvMessage = {
+          role: m.role as 'user' | 'assistant',
+          text: String(m.text),
+          ts: Number(m.ts) || Date.now(),
+        };
+        if (Array.isArray(m.tools)) {
+          out.tools = m.tools.filter((t): t is Record<string, unknown> => Boolean(t) && typeof t === 'object')
+            .map((t) => ({
+              name: String(t.name ?? ''),
+              args: String(t.args ?? ''),
+              result: String(t.result ?? ''),
+              ok: Boolean(t.ok),
+              durationMs: Number(t.durationMs) || 0,
+            }));
+        }
+        if (typeof m.error === 'string') out.error = m.error;
+        if (typeof m.provider === 'string') out.provider = m.provider;
+        if (typeof m.model === 'string') out.model = m.model;
+        if (Array.isArray(m.refs)) {
+          out.refs = m.refs.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object')
+            .map((x) => ({
+              conversationId: String(x.conversationId ?? ''),
+              conversationTitle: String(x.conversationTitle ?? ''),
+              kind: (['full', 'message', 'tool'].includes(String(x.kind)) ? x.kind : 'message') as ConvRef['kind'],
+              ...(Number.isInteger(x.index) ? { index: Number(x.index) } : {}),
+              ...(Number.isInteger(x.toolIndex) ? { toolIndex: Number(x.toolIndex) } : {}),
+              ...(typeof x.toolName === 'string' ? { toolName: x.toolName } : {}),
+              ...(x.role === 'user' || x.role === 'assistant' ? { role: x.role } : {}),
+              ...(typeof x.ts === 'number' ? { ts: x.ts } : {}),
+              text: String(x.text ?? ''),
+            }));
+        }
+        if (Array.isArray(m.kb)) {
+          out.kb = m.kb.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object')
+            .map((x) => ({
+              kbId: String(x.kbId ?? ''),
+              kbName: String(x.kbName ?? ''),
+              docName: String(x.docName ?? ''),
+              ...(typeof x.heading === 'string' ? { heading: x.heading } : {}),
+              ordinal: Number(x.ordinal) || 0,
+              score: Number(x.score) || 0,
+              snippet: String(x.snippet ?? ''),
+            }));
+        }
+        return out;
+      })
+    : [];
+  const history: ChatMessage[] = Array.isArray(r.history)
+    ? r.history.filter((m): m is Record<string, unknown> => Boolean(m) && typeof m === 'object')
+      .filter((m) => typeof m.role === 'string' && 'content' in m)
+      .map((m) => ({ ...m, role: m.role as ChatMessage['role'] }) as ChatMessage)
+    : [];
+  const now = Date.now();
+  const conv: Conversation = {
+    id,
+    title: String(r.title ?? '新对话').slice(0, 200),
+    createdAt: Number(r.createdAt) || now,
+    updatedAt: Number(r.updatedAt) || now,
+    history,
+    messages,
+  };
+  if (r.titleLocked === true) conv.titleLocked = true;
+  if (typeof r.provider === 'string') conv.provider = r.provider;
+  if (typeof r.model === 'string') conv.model = r.model;
+  if (typeof r.summary === 'string') conv.summary = r.summary;
+  if (Number.isFinite(r.compressedCount)) conv.compressedCount = Number(r.compressedCount);
+  if (Number.isFinite(r.compressedAt)) conv.compressedAt = Number(r.compressedAt);
+  return conv;
+}
+
+/** 把墓碑里已恢复的 ID 去掉，避免它们被当成"已删除" */
+function clearTombstones(dir: string, ids: string[]): void {
+  if (!ids.length) return;
+  const file = path.join(dir, 'deleted-conversations.json');
+  try {
+    if (!fs.existsSync(file)) return;
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(parsed)) return;
+    const kept = parsed.map(String).filter((x) => !ids.includes(x));
+    fs.writeFileSync(file, JSON.stringify(kept, null, 2), 'utf8');
+  } catch {
+    /* 墓碑清理失败不影响导入本身 */
+  }
 }
 
 function snippetAround(text: string, q: string, pad = 36): Omit<SearchHit['matches'][number], 'role' | 'ts' | 'index'> {

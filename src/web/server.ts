@@ -253,6 +253,51 @@ export async function startWebServer(opts: WebServerOptions = {}): Promise<WebHa
       }
 
       // ---------- 会话（历史对话 + 上下文持久化） ----------
+      // 导出任务包：不带 ids 导出全部，带 ids 只导出指定会话（逗号分隔）
+      if (req.method === 'GET' && route === '/api/conversations/export') {
+        const idsRaw = url.searchParams.get('ids') ?? '';
+        const ids = idsRaw ? idsRaw.split(',').map((x) => x.trim()).filter(Boolean) : undefined;
+        const bundle = convStore.exportBundle(ids);
+        const body = JSON.stringify(bundle, null, 2);
+        const d = new Date(bundle.exportedAt);
+        const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(body),
+          'Content-Disposition': `attachment; filename="simplework-tasks-${stamp}.json"; filename*=UTF-8''simplework-tasks-${stamp}.json`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(body);
+        return;
+      }
+
+      // 导入任务包：body 直接是导出的 JSON，或 { bundle: ... }；conflict 用 query 指定
+      if (req.method === 'POST' && route === '/api/conversations/import') {
+        let raw: string;
+        try {
+          raw = await readBodyLimited(req, 120 * 1024 * 1024);
+        } catch (e) {
+          return json(res, { ok: false, error: (e as Error).message }, 413);
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw || '{}');
+        } catch {
+          return json(res, { ok: false, error: '不是有效的 JSON 文件' }, 400);
+        }
+        const obj = parsed as Record<string, unknown>;
+        const bundle = obj && obj.bundle ? obj.bundle : obj;
+        const mode = url.searchParams.get('conflict') ?? 'new';
+        const conflict = mode === 'overwrite' || mode === 'skip' ? mode : 'new';
+        const r = convStore.importBundle(bundle, conflict);
+        if (!r.ok) {
+          return json(res, { ...r, error: '文件格式不对：不是 SimpleWork 任务包，或版本不兼容' }, 400);
+        }
+        agents.clear();
+        currentConvId = null;
+        return json(res, { ...r, conversations: convStore.list() });
+      }
+
       if (req.method === 'GET' && route === '/api/conversations') {
         return json(res, {
           conversations: convStore.list(),

@@ -66,7 +66,7 @@ body.collapsed aside{display:none}
   cursor:pointer;position:relative}
 .conv:hover{border-color:#c7d6f7;background:#fbfcff}
 .conv.active{border-color:var(--accent);background:var(--accent-soft)}
-.conv .t{font-size:12.8px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:48px}
+.conv .t{font-size:12.8px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:66px}
 .conv .t input{width:100%;font-size:12.8px;font-weight:600;padding:2px 4px;border:1px solid var(--accent);border-radius:5px;background:#fff;color:var(--text)}
 .conv .m{font-size:11px;color:var(--muted);margin-top:1px}
 .conv .del{position:absolute;right:5px;top:4px;color:var(--muted);font-size:14px;line-height:1;
@@ -81,6 +81,12 @@ body.collapsed aside{display:none}
   padding:2px 5px;border-radius:6px;opacity:0;transition:opacity .12s}
 .conv:hover .cpbtn{opacity:1}
 .conv .cpbtn:hover{background:var(--code-bg);color:var(--text)}
+.conv .expbtn{position:absolute;right:62px;top:4px;color:var(--muted);font-size:13px;line-height:1;
+  padding:2px 5px;border-radius:6px;opacity:0;transition:opacity .12s}
+.conv:hover .expbtn{opacity:1}
+.conv .expbtn:hover{background:var(--accent-soft);color:var(--accent)}
+.side-io{display:flex;gap:6px;margin-bottom:8px}
+.side-io button{flex:1;padding:5px 4px;font-size:12px}
 .conv-title{font-size:12px;color:var(--text);background:var(--accent-soft);border:1px solid transparent;
   padding:3px 9px;border-radius:20px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   cursor:pointer;flex:none}
@@ -368,6 +374,10 @@ mark.hit.cur{background:#ffd23f;box-shadow:0 0 0 2px rgba(255,180,0,.35)}
       <div class="side-body">
         <div class="pane active" id="pane-chat">
           <button class="primary" id="newChatBtn" style="width:100%;margin-bottom:8px">＋ 新建对话</button>
+          <div class="side-io">
+            <button id="exportAllBtn" title="把所有对话打包成一个 JSON 文件，可拿到另一台机器导入">⇩ 导出全部</button>
+            <button id="importBtn" title="从 SimpleWork 任务包导入对话">⇧ 导入任务</button>
+          </div>
           <div class="search-row">
             <input type="text" id="convSearch" placeholder="全局搜索：所有对话" />
             <button id="convSearchBtn">搜</button>
@@ -869,6 +879,89 @@ async function loadConversations(){
   renderConvList();
 }
 
+/** 轻量全局提示 */
+function toast(text){
+  let n = document.getElementById('appToast');
+  if(!n){ n = document.createElement('div'); n.id='appToast';
+    n.style.cssText='position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:#1f2328;color:#fff;padding:9px 16px;border-radius:8px;font-size:12.5px;z-index:9999;opacity:0;transition:opacity .18s;pointer-events:none;max-width:80vw;text-align:center';
+    document.body.appendChild(n); }
+  n.textContent = text; n.style.opacity='1';
+  clearTimeout(n.__t); n.__t = setTimeout(()=>{ n.style.opacity='0'; }, 3000);
+}
+
+/** 任务包文件名：simplework-tasks-YYYYMMDD-HHmm.json */
+function taskBundleName(){
+  const d = new Date();
+  const p = n=>String(n).padStart(2,'0');
+  return 'simplework-tasks-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+'.json';
+}
+
+/** 导出任务包：ids 为空导出全部。桌面端走保存对话框，网页端走浏览器下载 */
+async function exportTasks(ids){
+  const query = (ids && ids.length) ? '?ids='+encodeURIComponent(ids.join(',')) : '';
+  try{
+    const res = await fetch('/api/conversations/export'+query);
+    const text = await res.text();
+    let probe; try{ probe = JSON.parse(text); }catch{ throw new Error('导出返回内容不是 JSON'); }
+    if(!probe || probe.format !== 'simplework-conversations') throw new Error('导出格式异常');
+    const name = taskBundleName();
+    if (DESK && DESK.saveFile) {
+      const saved = await DESK.saveFile(name, text);
+      if (saved) toast('已导出 '+probe.count+' 个任务到：'+saved);
+    } else {
+      const blob = new Blob([text], {type:'application/json;charset=utf-8'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(()=>URL.revokeObjectURL(a.href), 1500);
+      toast('已导出 '+probe.count+' 个任务');
+    }
+  }catch(e){ alert('导出失败：'+(e.message||e)); }
+}
+
+/** 导入任务包：桌面端用系统对话框，网页端用 file input */
+async function importTasks(){
+  let text = null;
+  if (DESK && DESK.pickImport) {
+    text = await DESK.pickImport();
+    if (text === null) return;
+  } else {
+    text = await new Promise(resolve=>{
+      const inp = document.createElement('input'); inp.type='file'; inp.accept='.json,application/json';
+      inp.onchange = ()=>{
+        const f = inp.files && inp.files[0];
+        if(!f) return resolve(null);
+        const rd = new FileReader();
+        rd.onload = ()=>resolve(String(rd.result||''));
+        rd.onerror = ()=>resolve(null);
+        rd.readAsText(f, 'utf-8');
+      };
+      inp.click();
+    });
+    if (!text) return;
+  }
+  let probe;
+  try{ probe = JSON.parse(text); }catch{ alert('不是有效的 JSON 文件'); return; }
+  if(!probe || probe.format !== 'simplework-conversations'){
+    alert('这不是 SimpleWork 任务包（缺少 format 标记）'); return;
+  }
+  const n = Array.isArray(probe.conversations) ? probe.conversations.length : 0;
+  const choice = prompt('检测到 '+n+' 个任务。同名任务如何处理？\n1 = 另存为新任务（推荐，不覆盖现有）\n2 = 覆盖本机同名任务\n3 = 跳过同名任务','1');
+  if (choice === null) return;
+  const conflict = choice.trim()==='2' ? 'overwrite' : (choice.trim()==='3' ? 'skip' : 'new');
+  try{
+    const res = await fetch('/api/conversations/import?conflict='+conflict,{
+      method:'POST', headers:{'Content-Type':'application/json'}, body:text});
+    const j = await res.json();
+    if(!j.ok){ alert(j.error||'导入失败'); return; }
+    toast('导入完成：新增 '+j.imported+' · 覆盖 '+j.overwritten+' · 跳过 '+j.skipped+' · 失败 '+j.failed);
+    currentConvId = null;
+    $('messages').innerHTML='';
+    showEmpty();
+    await loadConversations();
+  }catch(e){ alert('导入失败：'+(e.message||e)); }
+}
+
 function syncTitleBadge(){
   const el = $('convTitle');
   const c = convs.find(x=>x.id===currentConvId);
@@ -952,6 +1045,10 @@ function renderConvList(){
       await copyText('【'+(c.title||'新对话')+'】\n\n'+full, cp);
     };
     el.appendChild(cp);
+    const ex = document.createElement('div');
+    ex.className='expbtn'; ex.textContent='⇩'; ex.title='导出这个任务为 JSON 包';
+    ex.onclick = e=>{ e.stopPropagation(); exportTasks([c.id]); };
+    el.appendChild(ex);
     el.onclick = ()=>openConversation(c.id);
     box.appendChild(el);
   });
@@ -2342,6 +2439,8 @@ $('convTitle').onclick = ()=>{ if(currentConvId) startRename(currentConvId, $('c
 $('newBtn').onclick = newConversation;
 $('railNew').onclick = newConversation;
 $('newChatBtn').onclick = newConversation;
+$('exportAllBtn').onclick = ()=>exportTasks([]);
+$('importBtn').onclick = importTasks;
 $('clearBtn').onclick = async ()=>{
   if(!currentConvId){ showEmpty(); return; }
   if(!confirm('清空当前对话的历史与上下文？')) return;

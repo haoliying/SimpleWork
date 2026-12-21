@@ -63,6 +63,7 @@ portable 版 = 免安装：双击即运行，可放 U 盘或任意目录。首�
 | 配置覆盖 | `<exe目录>\{config,models,mcp,skills}.json` |
 | 已安装 Skill | `<exe目录>\skills\` |
 | 历史对话与上下文 | `<exe目录>\conversations\` |
+| 导出的任务包 | 导出时自己选的保存位置（默认工作区目录） |
 | 本地知识库（文档/切片索引） | `<exe目录>\kb\` |
 
 扫描件 OCR 所需的中文字库、wasm 引擎和 PDF 渲染器都打包在 exe 内并在运行时解包，离线可用，不需要在 exe 目录额外放文件。
